@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}{{ club }} — on the range{% endblock %}
+{% block content %}
+<h1>On the range now</h1>
+{% if error %}<div class="msg error" role="alert">{{ error }}</div>{% endif %}
+<p>Enter the members' PIN to see who's on the range. You only need to do this once on this phone.</p>
+<form method="post" action="{{ url_for('on_range_pin') }}">
+  <label for="pin">Members' PIN</label>
+  <input type="text" id="pin" name="pin" inputmode="numeric" pattern="[0-9]*" autocomplete="off" required autofocus>
+  <div class="confirmbar">
+    <button class="btn-close go" type="submit">Show who's here</button>
+  </div>
+</form>
+<div class="navbar"><a href="{{ url_for('index') }}">← Back</a></div>
+{% endblock %}

@@ -4,7 +4,7 @@ import json
 import unittest
 
 from members import (COMPANIONS_MAX, COOKIE_MAX, NAME_MAX, clean_name, dump_state, load_state,
-                     normalise_companions, parse_arrows)
+                     member_pin_ok, member_pin_token, normalise_companions, parse_arrows)
 
 
 def enc(obj):
@@ -84,6 +84,25 @@ class Cookie(unittest.TestCase):
         raw = dump_state({"name": 'O\'Brien "Jr"; x=1, é', "arrows": 1, "companions": []})
         self.assertRegex(raw, r"^[A-Za-z0-9_-]+$")
         self.assertEqual(load_state(raw)["name"], 'O\'Brien "Jr"; x=1, é')
+
+
+class MemberPin(unittest.TestCase):
+    def test_no_pin_means_open(self):
+        self.assertTrue(member_pin_ok(None, "", "secret"))
+
+    def test_valid_token(self):
+        tok = member_pin_token("1234", "secret")
+        self.assertTrue(member_pin_ok(tok, "1234", "secret"))
+        self.assertNotIn("1234", tok)
+
+    def test_changed_pin_or_secret_invalidates(self):
+        tok = member_pin_token("1234", "secret")
+        self.assertFalse(member_pin_ok(tok, "9999", "secret"))
+        self.assertFalse(member_pin_ok(tok, "1234", "other-secret"))
+
+    def test_missing_or_bad_token(self):
+        for tok in [None, "", 123, "1234", "x" * 32]:
+            self.assertFalse(member_pin_ok(tok, "1234", "secret"), tok)
 
 
 if __name__ == "__main__":

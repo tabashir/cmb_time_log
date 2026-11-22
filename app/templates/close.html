@@ -6,7 +6,7 @@
 
 <p>Closing at <strong>{{ close_time.strftime('%H:%M') }}</strong> by <strong>{{ name }}</strong>.</p>
 {% if targets %}
-  <p>This will sign out: <strong>{{ targets | map(attribute='name') | join(', ') }}</strong>.</p>
+  <p>This will sign out <strong>{{ targets | length }}</strong>: <strong>{{ targets | map(attribute='name') | join(', ') }}</strong>.</p>
 {% else %}
   <p>Nobody is signed in. The closure will still be recorded to show the range was checked and locked.</p>
 {% endif %}
@@ -17,9 +17,11 @@
   <input type="hidden" name="confirm" value="1">
   {% if need_pin %}
     <label for="pin">Keyholder PIN</label>
-    <input type="text" id="pin" name="pin" inputmode="numeric" autocomplete="off" required autofocus>
+    <input type="text" id="pin" name="pin" inputmode="numeric" pattern="[0-9]*" autocomplete="off" required autofocus>
   {% endif %}
-  <p style="margin-top:20px"><button class="btn-close go" type="submit">Confirm: close range</button></p>
+  <div class="confirmbar">
+    <button class="btn-close go" type="submit">Confirm: close range</button>
+    <a class="btn-cancel" href="{{ url_for('index') }}">Cancel</a>
+  </div>
 </form>
-<p><a href="{{ url_for('index') }}">Cancel</a></p>
 {% endblock %}

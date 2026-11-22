@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}{{ club }} — on the range{% endblock %}
+{% block head %}<meta http-equiv="refresh" content="60">{% endblock %}
+{% block content %}
+<h1>On the range now</h1>
+{% if people %}
+  <p class="total">{{ people | length }} {{ 'person' if people | length == 1 else 'people' }}, {{ total_arrows }} arrow{{ '' if total_arrows == 1 else 's' }}</p>
+  <ul class="people">
+  {% for p in people %}
+    <li><span class="pname">{{ p.name }}</span>
+        <span class="pmeta">{{ '?' if p.arrows is none else p.arrows }} arrows · in {{ p.since | hm }}</span></li>
+  {% endfor %}
+  </ul>
+{% else %}
+  <p class="total">Range empty</p>
+{% endif %}
+<p class="hint">Checked at {{ checked_at }}. Updates every minute.</p>
+<div class="navbar">
+  <a href="{{ url_for('index') }}">← Back</a>
+  <a href="{{ url_for('on_range') }}">Refresh</a>
+</div>
+{% endblock %}

@@ -1,6 +1,8 @@
 """Pure helpers for the member form: names, arrow counts, companions, the remember-me cookie.
 No Flask, no DB."""
 import base64
+import hashlib
+import hmac
 import json
 import re
 
@@ -84,3 +86,19 @@ def dump_state(state):
         if len(raw) <= COOKIE_MAX or not st["companions"]:
             return raw
         st["companions"] = st["companions"][:-1]
+
+
+def member_pin_token(pin, secret):
+    """Value stored in the signed session after a correct MEMBER_PIN. Derived from the PIN
+    and the app secret, so the PIN itself isn't stored and changing the PIN (or the
+    secret) invalidates every token issued before."""
+    return hmac.new(str(secret).encode(), b"member-pin:" + str(pin).encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def member_pin_ok(token, pin, secret):
+    """True if no PIN is configured, or `token` matches the current PIN."""
+    if not pin:
+        return True
+    if not isinstance(token, str) or not token:
+        return False
+    return hmac.compare_digest(token, member_pin_token(pin, secret))

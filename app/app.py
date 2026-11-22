@@ -9,6 +9,7 @@ Env:  ADMIN_PASSWORD  - required to use /admin (admin is disabled if unset)
       CLUB_NAME       - shown in page titles (default: Range Log)
       MAX_OPEN_HOURS  - cap for a sign-in never signed out (default: 3)
       KEYHOLDER_PIN   - if set, "Close range" requires this PIN; if unset anyone can close
+      MEMBER_PIN      - if set, the public /on-range list needs this PIN (once per phone, ~1 year)
 """
 import csv
 import hmac
@@ -16,11 +17,12 @@ import io
 import os
 import secrets
 import sqlite3
+import time
 from datetime import date, datetime, timedelta
 from functools import wraps
 
 from flask import (Flask, Response, flash, g, redirect, render_template,
-                   request, url_for)
+                   request, session, url_for)
 
 import members
 import usage
@@ -38,6 +40,7 @@ COOKIE_AGE = 365 * 24 * 3600
 # Flag entries whose stated time differs from server receipt by more than this.
 DRIFT_FLAG = timedelta(minutes=15)
 KEYHOLDER_PIN = os.environ.get("KEYHOLDER_PIN", "")
+MEMBER_PIN = os.environ.get("MEMBER_PIN", "")
 # A closure may not be dated further ahead of the server clock than this.
 CLOSE_FUTURE_SLACK = timedelta(minutes=15)
 MAX_OPEN = timedelta(hours=float(os.environ.get("MAX_OPEN_HOURS", 3)))
@@ -85,6 +88,7 @@ app.config.update(
     SECRET_KEY=_secret_key(),
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_HTTPONLY=True,
+    PERMANENT_SESSION_LIFETIME=timedelta(days=365),
 )
 
 
@@ -262,6 +266,7 @@ def index():
         arrows="" if st["arrows"] is None else st["arrows"],
         companions=st["companions"],
         can_add=len(st["companions"]) < COMPANIONS_MAX,
+        manage=request.args.get("manage") == "1",
         action=action,
         statuses=statuses,
         present_count=len(current_presence()[0]),
@@ -269,6 +274,35 @@ def index():
         name_max=NAME_MAX,
         arrows_max=ARROWS_MAX,
     )
+
+
+def member_pin_ok():
+    return members.member_pin_ok(session.get("member_pin"), MEMBER_PIN, app.secret_key)
+
+
+@app.post("/on-range")
+def on_range_pin():
+    """Check MEMBER_PIN; on success remember it in the signed session for ~a year."""
+    if not MEMBER_PIN:
+        return redirect(url_for("on_range"))
+    if hmac.compare_digest(request.form.get("pin", "").strip().encode(), MEMBER_PIN.encode()):
+        session.permanent = True
+        session["member_pin"] = members.member_pin_token(MEMBER_PIN, app.secret_key)
+        return redirect(url_for("on_range"))
+    time.sleep(1)   # cheap brake on guessing
+    return render_template("on_range_pin.html", club=CLUB_NAME, error="Wrong PIN. Ask a committee member."), 403
+
+
+@app.get("/on-range")
+def on_range():
+    """Who is on the range now (today's open sign-ins only). Behind MEMBER_PIN if set."""
+    if not member_pin_ok():
+        return render_template("on_range_pin.html", club=CLUB_NAME, error=None)
+    present, _ = current_presence()
+    people = [{"name": r["name"], "arrows": r["arrows"], "since": r["event_time"]} for r in present]
+    return render_template("on_range.html", club=CLUB_NAME, people=people,
+                           total_arrows=sum(p["arrows"] or 0 for p in people),
+                           checked_at=now_local().strftime("%H:%M"))
 
 
 @app.post("/log")
@@ -282,9 +316,9 @@ def log():
         idx = op.split(":", 1)[1]
         if idx.isdigit() and int(idx) < len(state["companions"]):
             state["companions"].pop(int(idx))
-        return save_member_state(redirect(url_for("index")), state)
+        return save_member_state(redirect(url_for("index", manage=1)), state)
     if op == "add" or action not in ("in", "out"):
-        return save_member_state(redirect(url_for("index")), state)
+        return save_member_state(redirect(url_for("index", manage=1 if op == "add" and clean_name(request.form.get("add_name")) else None)), state)
 
     def fail(msg):
         flash(msg, "error")

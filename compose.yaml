@@ -8,6 +8,7 @@ services:
     environment:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       KEYHOLDER_PIN: ${KEYHOLDER_PIN:-}
+      MEMBER_PIN: ${MEMBER_PIN:-}
       SECRET_KEY: ${SECRET_KEY:-}
       TZ: ${TZ:-Europe/London}
       MAX_OPEN_HOURS: ${MAX_OPEN_HOURS:-3}
