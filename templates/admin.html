@@ -31,6 +31,7 @@
 <p><span class="big">{{ day.rounded_hours | hours }}</span> rounded &nbsp;·&nbsp; {{ day.raw_seconds | dur }} actual &nbsp;·&nbsp; {{ day.members }} member{{ '' if day.members == 1 else 's' }}</p>
 <p>Occupied: {% for a, b in day.periods %}{{ a.strftime('%H:%M') }}–{{ '24:00' if b.date() > day.date else b.strftime('%H:%M') }}{{ ', ' if not loop.last }}{% else %}none{% endfor %}</p>
 {% if flags_text(day) %}<p class="flag">⚑ {{ flags_text(day) }}</p>{% endif %}
+{% for c in day_closures %}<p>🔒 Closed {{ c.closed_at | hm }} by <strong>{{ c.closed_by }}</strong>, {{ c.signed_out if c.signed_out else 'nobody' }} signed out</p>{% else %}<p class="small">No range closure recorded for this day.</p>{% endfor %}
 <p class="small">Usage = time at least one person was on the range (overlaps counted once), from the times members entered. Rounded to the nearest 0.5 h, half-up (1h15 → 1.5 h, 1h14 → 1.0 h). A sign-in with no sign-out is closed after {{ max_open_h }} h, at midnight, or at that person's next sign-in, whichever is first, and flagged as estimated. Sign-ins from today with no sign-out count up to now. Sign-outs with no sign-in are ignored and flagged. Sessions past midnight are split across days.</p>
 
 <h2>Entries</h2>
@@ -52,12 +53,27 @@
     <tr>
       <td>{{ r.event_time[:10] }}</td>
       <td>{{ r.event_time | hm }}</td>
-      <td>{{ r.name }}</td>
+      <td>{{ r.name }}{% if r.closure_id %} <span class="tag-closure">(range closed by {{ r.closed_by }})</span>{% endif %}</td>
       <td class="tag-{{ r.action }}">{{ 'IN' if r.action == 'in' else 'OUT' }}</td>
       <td>{{ r.received_at.replace('T', ' ') }}{% if drift(r) %} <span class="flag" title="Time edited or phone clock off">⚑</span>{% endif %}</td>
     </tr>
   {% else %}
     <tr><td colspan="5" class="small">No entries for this filter.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+
+<h2>Range closures ({{ closures | length }}) <a class="button small" href="{{ url_for('export_closures', **filters) }}">CSV</a></h2>
+<p class="small">Same date range as the entries filter above.</p>
+<div class="tablewrap">
+<table>
+  <thead><tr><th>Date</th><th>Closed at</th><th>Closed by</th><th>Signed out</th><th>Received</th></tr></thead>
+  <tbody>
+  {% for c in closures %}
+    <tr><td>{{ c.closed_at[:10] }}</td><td>{{ c.closed_at | hm }}</td><td>{{ c.closed_by }}</td><td>{{ c.signed_out }}</td><td>{{ c.received_at.replace('T', ' ') }}</td></tr>
+  {% else %}
+    <tr><td colspan="5" class="small">No closures in this range.</td></tr>
   {% endfor %}
   </tbody>
 </table>

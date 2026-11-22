@@ -25,6 +25,7 @@ Run the tests: `.venv/bin/python -m unittest -v test_usage`
 | `DB_PATH` | `./rangelog.db` | SQLite file. Back this up. |
 | `SECRET_KEY` | generated | Signs the flash-message cookie. If unset, a random key is generated and saved as `secret_key` next to the DB. |
 | `CLUB_NAME` | `Range Log` | Page heading. |
+| `KEYHOLDER_PIN` | unset | If set, **Close range** requires this PIN. If unset, any member can close the range. |
 | `MAX_OPEN_HOURS` | `3` | How long a sign-in that was never signed out is assumed to last for usage figures. |
 | `TZ` | system | The server's timezone. "Today", "who's on now" and the default date are worked out in server-local time, so set this to the club's timezone (e.g. `TZ=Europe/London`). |
 | `PORT` | `5000` | Dev server port only. |
@@ -32,6 +33,7 @@ Run the tests: `.venv/bin/python -m unittest -v test_usage`
 ## Pages
 
 - `/`: the member page. `?name=Jez` pre-fills the name. `?action=in` or `?action=out` highlights a button. Opening the page never creates a record: you have to press a button (POST). After submitting you are redirected back with a confirmation such as "Signed in: Jez at 14:32". It also shows "N people on the range" or "Range empty". Names are only shown on the admin pages.
+- **Close range** (a small button at the bottom of the member page, kept separate from Sign in/out): signs out everyone on the range at the time in the date/time field, and records who closed up. A confirmation page lists who will be signed out ("This will sign out: Alice, Bob") and asks for the PIN if `KEYHOLDER_PIN` is set. Nothing is written until you confirm. The closer is signed out too if they were signed in. If nobody is present, the closure is still recorded as proof the range was checked and locked. The closing time must be today and can't be in the future.
 - `/admin`: who is on the range now, missing sign-outs, the usage for one chosen day (occupied periods, actual and rounded hours), and all entries with date and name filters plus CSV.
 - `/admin/usage`: usage by month and by day for a date range (defaults to this year; there are year buttons). CSV: `/admin/usage-daily.csv`, `/admin/usage-monthly.csv`, both taking `?from=YYYY-MM-DD&to=YYYY-MM-DD` or `?year=YYYY`.
 
@@ -43,6 +45,7 @@ All calculations use the time the member entered, not the time the server receiv
 - **Daily usage**: the total time at least one person was on the range. Overlapping visits are counted once, so it is not the sum of everyone's visits. Rounded to the nearest 0.5 h, with halves rounding up: 1h15 becomes 1.5 h, 1h14 becomes 1.0 h.
 - **Missing sign-out**: the visit is ended at whichever comes first: `MAX_OPEN_HOURS` after sign-in, midnight, or that person's next sign-in. The day is flagged as estimated. A sign-in from today with no sign-out counts up to the current time and is shown as "in progress".
 - **Sign-out with no sign-in**: ignored when adding up hours, but flagged. A sign-out more than 24 h after the open sign-in is treated the same way, and that sign-in counts as a missing sign-out.
+- **Range closure**: a closure at time T signs out everyone whose latest entry is a sign-in from that day at or before T. People who signed in after T are not signed out by it, and anyone signing in after a closure is present again as normal. Stale sign-ins from earlier days are left alone and stay as estimated missing sign-outs. Closure sign-outs count as normal sign-outs, so the day is not marked as estimated. They are marked "range closed by X" in the entries list and `source=closure` in the CSV. The closures themselves are listed on `/admin` (CSV: `/admin/closures.csv`).
 - **Visits over midnight** are split between the two days.
 - **Monthly hours**: the sum of that month's rounded daily figures, so the monthly total matches the daily table exactly. Days used means days with any usage. Members means distinct names. Months containing estimated sign-outs are flagged.
 - Names are matched case-insensitively, after trimming and collapsing spaces.
@@ -75,4 +78,5 @@ Use HTTPS anywhere public. Basic auth sends the admin password with every reques
 - **There is no identity check.** Anyone can type any name, including someone else's. This is a sign-in book, not access control. Name spelling matters: "Jez" and "Jeremy" count as two people.
 - Times can be edited, so people can back-date entries. That is deliberate, for members who forget. Back-dated entries are flagged ⚑ in admin.
 - Records cannot be edited or deleted through the app. To correct something, add the missing sign-out, or edit the DB with `sqlite3`.
-- The member page has no CSRF token. The worst a hostile site could do is add a fake entry, and cookies are SameSite=Lax. The admin pages are read-only.
+- `KEYHOLDER_PIN` is a deterrent against accidental or casual closing, not real security: there is no rate limit on guessing it.
+- The member page has no CSRF token. The worst a hostile site could do is add a fake entry, and cookies are SameSite=Lax. The admin pages are read-only. Existing databases are migrated automatically on start-up (a `closures` table and an `entries.closure_id` column are added).

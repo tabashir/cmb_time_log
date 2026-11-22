@@ -3,7 +3,7 @@ import unittest
 from datetime import date, datetime, timedelta
 
 from usage import (build_sessions, day_usage, merge_intervals, monthly, presence,
-                   round_half_hour, usage_range)
+                   round_half_hour, to_close, usage_range)
 
 _id = [0]
 
@@ -168,6 +168,45 @@ class Presence(unittest.TestCase):
         present, missing = presence(evs, NOW)
         self.assertEqual([e["name"] for e in present], ["A"])
         self.assertEqual([e["name"] for e in missing], ["C"])
+
+
+class CloseRange(unittest.TestCase):
+    T = dt("2026-11-22T21:30")
+
+    def names(self, evs, t=None):
+        return sorted(e["name"] for e in to_close(evs, t or self.T))
+
+    def test_selects_only_open_signins_today_before_close(self):
+        evs = [ev("Alice", "in", "2026-11-22T19:00"),                                     # closed
+               ev("Bob", "in", "2026-11-22T18:00"), ev("Bob", "out", "2026-11-22T20:00"),  # already left
+               ev("Carol", "in", "2026-11-21T19:00"),                                     # stale: untouched
+               ev("Dave", "in", "2026-11-22T21:45"),                                      # after close
+               ev("Eve", "in", "2026-11-22T21:30"),                                       # exactly at close
+               ev("Jez", "in", "2026-11-22T20:00")]                                       # the closer
+        self.assertEqual(self.names(evs), ["Alice", "Eve", "Jez"])
+
+    def test_signout_after_close_time_not_reclosed(self):
+        evs = [ev("A", "in", "2026-11-22T19:00"), ev("A", "out", "2026-11-22T21:45")]
+        self.assertEqual(self.names(evs), [])
+
+    def test_nobody_present(self):
+        self.assertEqual(self.names([]), [])
+
+    def test_signin_after_closure_is_present_again(self):
+        evs = [ev("A", "in", "2026-11-22T19:00"), ev("A", "out", "2026-11-22T21:30"),  # closure out
+               ev("A", "in", "2026-11-22T21:50")]
+        present, _ = presence(evs, dt("2026-11-22T22:00"))
+        self.assertEqual([e["name"] for e in present], ["A"])
+
+    def test_closure_signouts_are_normal_for_usage(self):
+        evs = [ev("A", "in", "2026-11-21T19:00"), ev("B", "in", "2026-11-21T20:00")]
+        close = dt("2026-11-21T21:30")
+        evs += [ev(e["name"], "out", "2026-11-21T21:30") for e in to_close(evs, close)]
+        r = usage_for(evs, "2026-11-21")
+        self.assertEqual(periods(r), [("19:00", "21:30")])
+        self.assertEqual(r["rounded_hours"], 2.5)
+        self.assertEqual(r["estimated"], [])
+        self.assertEqual(r["unmatched"], [])
 
 
 if __name__ == "__main__":

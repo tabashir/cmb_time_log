@@ -3,7 +3,7 @@
 <h1>{{ club }}</h1>
 <p class="occupancy">{% if present_count == 0 %}Range empty{% elif present_count == 1 %}1 person on the range{% else %}{{ present_count }} people on the range{% endif %}</p>
 
-<form method="post" action="{{ url_for('log') }}" autocomplete="on">
+<form id="logform" method="post" action="{{ url_for('log') }}" autocomplete="on">
   <label for="name">Your name</label>
   <input type="text" id="name" name="name" value="{{ name }}" maxlength="{{ name_max }}"
          required autocomplete="name" autocapitalize="words" {% if not name %}autofocus{% endif %}>
@@ -23,8 +23,13 @@
   </div>
 </form>
 
+<div class="closebox">
+  <p class="small">Last one out? Closing signs out everyone still on the range at the time above. You'll be asked to confirm.</p>
+  <button class="btn-close" type="submit" form="logform" formaction="{{ url_for('close_range') }}">Close range…</button>
+</div>
+
 {% if name %}
-<form method="post" action="{{ url_for('forget') }}" style="margin-top:28px">
+<form method="post" action="{{ url_for('forget') }}" style="margin-top:20px">
   <button class="linkbtn small" type="submit">Not {{ name }}? Forget my name on this phone</button>
 </form>
 {% endif %}

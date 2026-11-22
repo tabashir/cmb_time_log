@@ -7,6 +7,7 @@ Env:  ADMIN_PASSWORD  - required to use /admin (admin is disabled if unset)
       SECRET_KEY      - signs the flash cookie (default: generated, saved next to the DB)
       CLUB_NAME       - shown in page titles (default: Range Log)
       MAX_OPEN_HOURS  - cap for a sign-in never signed out (default: 3)
+      KEYHOLDER_PIN   - if set, "Close range" requires this PIN; if unset anyone can close
 """
 import csv
 import hmac
@@ -33,6 +34,9 @@ COOKIE_NAME = "member_name"
 COOKIE_AGE = 365 * 24 * 3600
 # Flag entries whose stated time differs from server receipt by more than this.
 DRIFT_FLAG = timedelta(minutes=15)
+KEYHOLDER_PIN = os.environ.get("KEYHOLDER_PIN", "")
+# A closure may not be dated further ahead of the server clock than this.
+CLOSE_FUTURE_SLACK = timedelta(minutes=15)
 MAX_OPEN = timedelta(hours=float(os.environ.get("MAX_OPEN_HOURS", 3)))
 
 SCHEMA = """
@@ -47,6 +51,16 @@ CREATE TABLE IF NOT EXISTS entries (
 );
 CREATE INDEX IF NOT EXISTS idx_entries_event ON entries(event_time);
 CREATE INDEX IF NOT EXISTS idx_entries_name ON entries(name_key, event_time);
+CREATE TABLE IF NOT EXISTS closures (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    closed_at     TEXT NOT NULL,        -- closing time as entered: YYYY-MM-DDTHH:MM
+    received_at   TEXT NOT NULL,        -- server local time when POST arrived
+    closed_by     TEXT NOT NULL,
+    closed_by_key TEXT NOT NULL,
+    signed_out    INTEGER NOT NULL,     -- how many people this closure signed out
+    ip            TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_closures_at ON closures(closed_at);
 """
 
 
@@ -89,6 +103,9 @@ def close_db(exc):
 def init_db():
     with sqlite3.connect(DB_PATH) as conn:
         conn.executescript(SCHEMA)
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(entries)")}
+        if "closure_id" not in cols:   # migrate DBs created before "Close range" existed
+            conn.execute("ALTER TABLE entries ADD COLUMN closure_id INTEGER REFERENCES closures(id)")
 
 
 init_db()
@@ -228,6 +245,70 @@ def forget():
     return resp
 
 
+# ---------- close range ----------
+
+def close_form():
+    """Validate the close-range form. Returns (name, close_time, error)."""
+    name = clean_name(request.form.get("name"))
+    close_time = parse_event_time(request.form.get("event_time")) or now_local()
+    now = now_local()
+    if not name:
+        return name, close_time, "Enter your name to close the range."
+    if close_time.date() != now.date():
+        return name, close_time, "Closing time must be today. Fix earlier days in admin."
+    if close_time - now > CLOSE_FUTURE_SLACK:
+        return name, close_time, "Closing time can't be in the future."
+    return name, close_time, None
+
+
+def todays_latest(day):
+    """Latest record per person among people with entries on `day` (enough for to_close)."""
+    return [r for r in latest_per_person() if r["event_time"][:10] == day.isoformat()]
+
+
+@app.post("/close")
+def close_range():
+    name, close_time, error = close_form()
+    if error:
+        flash(error, "error")
+        return redirect(url_for("index"))
+    targets = usage.to_close(todays_latest(close_time.date()), close_time)
+
+    if request.form.get("confirm") != "1":
+        # Step 1: show who will be signed out. Nothing is written.
+        return render_template("close.html", club=CLUB_NAME, name=name, close_time=close_time,
+                               targets=targets, need_pin=bool(KEYHOLDER_PIN), error=None)
+
+    if KEYHOLDER_PIN and not hmac.compare_digest(request.form.get("pin", "").encode(), KEYHOLDER_PIN.encode()):
+        return render_template("close.html", club=CLUB_NAME, name=name, close_time=close_time,
+                               targets=targets, need_pin=True, error="Wrong PIN."), 403
+
+    received = now_local().isoformat(timespec="seconds")
+    ip = request.headers.get("X-Forwarded-For", request.remote_addr)
+    conn = db()
+    with conn:   # one transaction
+        cur = conn.execute(
+            "INSERT INTO closures (closed_at, received_at, closed_by, closed_by_key, signed_out, ip)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (fmt_iso(close_time), received, name, name.lower(), len(targets), ip),
+        )
+        for t in targets:
+            conn.execute(
+                "INSERT INTO entries (name, name_key, action, event_time, received_at, ip, closure_id)"
+                " VALUES (?, ?, 'out', ?, ?, ?, ?)",
+                (t["name"], t["name_key"], fmt_iso(close_time), received, ip, cur.lastrowid),
+            )
+    if targets:
+        flash(f"Range closed by {name} at {close_time:%H:%M}. Signed out: "
+              + ", ".join(t["name"] for t in targets), "ok")
+    else:
+        flash(f"Range closed by {name} at {close_time:%H:%M} — nobody was signed in", "ok")
+    resp = redirect(url_for("index"))
+    resp.set_cookie(COOKIE_NAME, name, max_age=COOKIE_AGE, samesite="Lax",
+                    httponly=True, secure=request.is_secure)
+    return resp
+
+
 # ---------- admin ----------
 
 def admin_required(f):
@@ -255,12 +336,13 @@ def filtered_entries():
         date.fromisoformat(end)
     except ValueError:
         start, end = (today - timedelta(days=30)).isoformat(), today.isoformat()
-    sql = "SELECT * FROM entries WHERE substr(event_time, 1, 10) BETWEEN ? AND ?"
+    sql = ("SELECT e.*, c.closed_by FROM entries e LEFT JOIN closures c ON c.id = e.closure_id"
+           " WHERE substr(e.event_time, 1, 10) BETWEEN ? AND ?")
     params = [start, end]
     if name:
-        sql += " AND name_key LIKE ?"
+        sql += " AND e.name_key LIKE ?"
         params.append(f"%{name.lower()}%")
-    sql += " ORDER BY event_time DESC, id DESC"
+    sql += " ORDER BY e.event_time DESC, e.id DESC"
     return db().execute(sql, params).fetchall(), {"from": start, "to": end, "name": name}
 
 
@@ -316,6 +398,13 @@ def flags_text(d):
     return "; ".join(out)
 
 
+def closures_between(start, end):
+    return db().execute(
+        "SELECT * FROM closures WHERE substr(closed_at, 1, 10) BETWEEN ? AND ? ORDER BY closed_at DESC, id DESC",
+        (start, end),
+    ).fetchall()
+
+
 @app.get("/admin")
 @admin_required
 def admin():
@@ -330,6 +419,8 @@ def admin():
         present=present,
         missing=missing,
         day=usage_days(day, day)[0],
+        day_closures=list(reversed(closures_between(day.isoformat(), day.isoformat()))),
+        closures=closures_between(filters["from"], filters["to"]),
         max_open_h=f"{MAX_OPEN.total_seconds() / 3600:g}",
         drift=drift_flag,
         flags_text=flags_text,
@@ -359,9 +450,23 @@ def admin_usage():
 def export_csv():
     rows, filters = filtered_entries()
     return csv_response(
-        ["id", "name", "action", "event_time", "received_at", "ip"],
-        [[r["id"], r["name"], r["action"], r["event_time"], r["received_at"], r["ip"]] for r in reversed(rows)],
+        ["id", "name", "action", "event_time", "received_at", "ip", "source", "closure_id", "closed_by"],
+        [[r["id"], r["name"], r["action"], r["event_time"], r["received_at"], r["ip"],
+          "closure" if r["closure_id"] else "member", r["closure_id"] or "", r["closed_by"] or ""]
+         for r in reversed(rows)],
         f"range-log_{filters['from']}_{filters['to']}.csv",
+    )
+
+
+@app.get("/admin/closures.csv")
+@admin_required
+def export_closures():
+    _, filters = filtered_entries()
+    rows = closures_between(filters["from"], filters["to"])
+    return csv_response(
+        ["id", "closed_at", "received_at", "closed_by", "signed_out", "ip"],
+        [[r["id"], r["closed_at"], r["received_at"], r["closed_by"], r["signed_out"], r["ip"]] for r in reversed(rows)],
+        f"range-closures_{filters['from']}_{filters['to']}.csv",
     )
 
 

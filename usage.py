@@ -188,6 +188,15 @@ def presence(events, now):
     return present, missing
 
 
+def to_close(events, close_time):
+    """Who a range closure at `close_time` signs out: people whose latest record is a
+    sign-in on the closure's date at or before `close_time`. Stale sign-ins from earlier
+    days are left alone (they stay missing/estimated), as are people whose sign-in is
+    after the closing time or who already have a later sign-out."""
+    present, _ = presence(events, close_time)
+    return [ev for ev in present if _dt(ev) <= close_time]
+
+
 def fmt_duration(seconds):
     h, m = divmod(int(seconds) // 60, 60)
     return f"{h}h {m:02d}m"
