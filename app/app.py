@@ -3,8 +3,9 @@
 Run:  python app.py            (dev server on 0.0.0.0:5000)
 Env:  ADMIN_PASSWORD  - required to use /admin (admin is disabled if unset)
       ADMIN_USER      - basic-auth username (default: admin)
-      DB_PATH         - sqlite file (default: ./rangelog.db)
-      SECRET_KEY      - signs the flash cookie (default: generated, saved next to the DB)
+      DATA_DIR        - folder for the DB and generated secret_key (default: ../db, i.e. <project>/db)
+      DB_PATH         - sqlite file (default: $DATA_DIR/rangelog.db)
+      SECRET_KEY      - signs the flash cookie (default: generated, saved in $DATA_DIR/secret_key)
       CLUB_NAME       - shown in page titles (default: Range Log)
       MAX_OPEN_HOURS  - cap for a sign-in never signed out (default: 3)
       KEYHOLDER_PIN   - if set, "Close range" requires this PIN; if unset anyone can close
@@ -25,7 +26,8 @@ from flask import (Flask, Response, flash, g, redirect, render_template,
 import usage
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.environ.get("DB_PATH", os.path.join(HERE, "rangelog.db"))
+DATA_DIR = os.environ.get("DATA_DIR") or os.path.join(os.path.dirname(HERE), "db")
+DB_PATH = os.environ.get("DB_PATH") or os.path.join(DATA_DIR, "rangelog.db")
 CLUB_NAME = os.environ.get("CLUB_NAME", "Range Log")
 ADMIN_USER = os.environ.get("ADMIN_USER", "admin")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
@@ -67,7 +69,8 @@ CREATE INDEX IF NOT EXISTS idx_closures_at ON closures(closed_at);
 def _secret_key():
     if os.environ.get("SECRET_KEY"):
         return os.environ["SECRET_KEY"]
-    path = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "secret_key")
+    os.makedirs(DATA_DIR, exist_ok=True)
+    path = os.path.join(DATA_DIR, "secret_key")
     if not os.path.exists(path):
         with open(path, "w") as f:
             f.write(secrets.token_hex(32))
@@ -101,11 +104,20 @@ def close_db(exc):
 
 
 def init_db():
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.executescript(SCHEMA)
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(entries)")}
-        if "closure_id" not in cols:   # migrate DBs created before "Close range" existed
-            conn.execute("ALTER TABLE entries ADD COLUMN closure_id INTEGER REFERENCES closures(id)")
+    os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)), exist_ok=True)
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        with conn:
+            conn.executescript(SCHEMA)
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(entries)")}
+            if "closure_id" not in cols:   # migrate DBs created before "Close range" existed
+                try:
+                    conn.execute("ALTER TABLE entries ADD COLUMN closure_id INTEGER REFERENCES closures(id)")
+                except sqlite3.OperationalError as e:   # another worker got there first
+                    if "duplicate column" not in str(e):
+                        raise
+    finally:
+        conn.close()
 
 
 init_db()

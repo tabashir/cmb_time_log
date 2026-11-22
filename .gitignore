@@ -6,3 +6,6 @@ __pycache__/
 *.db-shm
 secret_key
 qr*.png
+.env
+db/*
+!db/.gitkeep

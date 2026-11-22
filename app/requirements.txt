@@ -1,4 +1,4 @@
 Flask>=3.0
-gunicorn>=22.0
+gunicorn>=27.0
 # optional, only for make_qr.py
 qrcode[pil]>=7.4

@@ -2,19 +2,45 @@
 
 Members scan a QR code on the wall, type their name (remembered on their phone for a year), and tap **Sign in** or **Sign out**. The time defaults to now from the phone's clock and can be edited if someone forgot. Admins get who is on the range now, missing sign-outs, daily and monthly range-usage hours, and CSV exports.
 
-Python 3 + Flask + SQLite. One file of app code (`app.py`), one file of pure calculation logic (`usage.py`), plus templates.
+Python 3 + Flask + SQLite. One file of app code (`app/app.py`), one file of pure calculation logic (`app/usage.py`), plus templates.
 
-## Run locally
+## Layout
+
+| Path | What |
+|---|---|
+| `app/` | The application, copied into the image at `/app`. |
+| `rootfs/` | Copied verbatim to `/` in the image. Holds `usr/local/bin/entrypoint.sh`, which fixes `/db` ownership, drops root and starts gunicorn. |
+| `db/` | Data folder: `rangelog.db` and the generated `secret_key`. Bind-mounted at `/db` in the container and used directly by local runs. The contents are gitignored. |
+| `Dockerfile`, `compose.yaml`, `.env.example` | Docker setup. Not copied into the image. |
+
+## Run with Docker
 
 ```
+cp .env.example .env
+docker compose up -d --build
+```
+
+Edit `.env` first: at least `ADMIN_PASSWORD`. Then open http://localhost:8000 (change the port with `HOST_PORT`). The data lives in `./db` on the host, so the container can be deleted and rebuilt freely.
+
+- Logs: `docker compose logs -f`
+- Stop: `docker compose down`
+- Tests in the container: `docker compose exec rangelog python -m unittest -v test_usage`
+- Status: `docker compose ps` shows the healthcheck result (an HTTP GET of `/` every 30 s).
+- File ownership: the container starts as root only long enough to create `/db` and chown its contents to `PUID:PGID` (default `1000:1000`). It then runs gunicorn as that user. Set `PUID`/`PGID` in `.env` to your host user (`id -u` / `id -g`) so the files in `./db` are yours.
+- Timezone: the image includes tzdata, and `TZ` (default `Europe/London`) controls what "today" and "on the range now" mean. Set it to the club's timezone.
+
+## Run locally (no Docker)
+
+```
+cd app
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ADMIN_PASSWORD=changeme .venv/bin/python app.py
 ```
 
-Open http://localhost:5000 (members) and http://localhost:5000/admin (user `admin`, the password you set). To try it from your phone on the same wifi, use `http://<your-pc-ip>:5000`.
+Open http://localhost:5000 (members) and http://localhost:5000/admin (user `admin`, the password you set). Data goes in `../db` (the project's `db/`) unless `DATA_DIR` is set. To try it from your phone on the same wifi, use `http://<your-pc-ip>:5000`.
 
-Run the tests: `.venv/bin/python -m unittest -v test_usage`
+Run the tests (from `app/`): `.venv/bin/python -m unittest -v test_usage`
 
 ## Environment variables
 
@@ -22,13 +48,16 @@ Run the tests: `.venv/bin/python -m unittest -v test_usage`
 |---|---|---|
 | `ADMIN_PASSWORD` | unset | Required for `/admin`. If unset, admin returns 503. |
 | `ADMIN_USER` | `admin` | Basic-auth username. |
-| `DB_PATH` | `./rangelog.db` | SQLite file. Back this up. |
-| `SECRET_KEY` | generated | Signs the flash-message cookie. If unset, a random key is generated and saved as `secret_key` next to the DB. |
+| `DATA_DIR` | `<project>/db` (`/db` in Docker) | Folder for the DB and the generated `secret_key`. |
+| `DB_PATH` | `$DATA_DIR/rangelog.db` | SQLite file. Back this up. |
+| `SECRET_KEY` | generated | Signs the flash-message cookie. If unset, a random key is generated and saved as `$DATA_DIR/secret_key`. |
 | `CLUB_NAME` | `Range Log` | Page heading. |
 | `KEYHOLDER_PIN` | unset | If set, **Close range** requires this PIN. If unset, any member can close the range. |
 | `MAX_OPEN_HOURS` | `3` | How long a sign-in that was never signed out is assumed to last for usage figures. |
 | `TZ` | system | The server's timezone. "Today", "who's on now" and the default date are worked out in server-local time, so set this to the club's timezone (e.g. `TZ=Europe/London`). |
-| `PORT` | `5000` | Dev server port only. |
+| `PORT` | `5000` | Dev server port only (`python app.py`). |
+| `HOST_PORT` | `8000` | Docker only: host port mapped to the container's 8000. |
+| `PUID` / `PGID` | `1000` | Docker only: the user and group the app runs as, and the owner of files in `./db`. |
 
 ## Pages
 
@@ -53,7 +82,7 @@ All calculations use the time the member entered, not the time the server receiv
 ## Make the QR code
 
 ```
-.venv/bin/python make_qr.py https://your-range-url.example/ qr.png
+cd app && .venv/bin/python make_qr.py https://your-range-url.example/ qr.png
 ```
 
 Print `qr.png` and put it on the wall. You can bake in a parameter if you like, e.g. `https://.../?action=in` for a QR code by the door.
@@ -62,16 +91,17 @@ Print `qr.png` and put it on the wall. You can bake in a parameter if you like, 
 
 Members' phones must be able to reach the app, so it has to live somewhere other than a laptop that goes home. Options:
 
-1. **Cheap VPS** (about £4/month) with a domain and HTTPS. Run gunicorn behind Caddy, which handles HTTPS automatically. This is the most reliable option.
-   - `ADMIN_PASSWORD=... SECRET_KEY=... TZ=Europe/London DB_PATH=/srv/rangelog/rangelog.db .venv/bin/gunicorn -w 2 -b 127.0.0.1:8000 app:app`
+1. **Cheap VPS** (about £4/month) with a domain and HTTPS. Run `docker compose up -d --build` behind Caddy, which handles HTTPS automatically. This is the most reliable option.
+   - Set `HOST_PORT=127.0.0.1:8000` in `.env` so the app is reachable only through Caddy.
    - Caddyfile: `range.example.org { reverse_proxy 127.0.0.1:8000 }`
-   - Run gunicorn as a systemd service so it restarts on reboot.
-2. **PythonAnywhere free tier**: create a Flask web app pointing at `app.py`, and set the env vars in the WSGI file. You get HTTPS on `yourname.pythonanywhere.com`. SQLite works fine at club scale.
-3. **Raspberry Pi on the club wifi**: only works for members who are on that wifi, and you'll need a fixed IP. There is no HTTPS unless you set it up. Fine if everyone uses the club wifi.
+   - `restart: unless-stopped` brings the app back after a reboot.
+   - Without Docker: `cd app && ADMIN_PASSWORD=... TZ=Europe/London .venv/bin/gunicorn --preload -w 2 -b 127.0.0.1:8000 app:app`, run as a systemd service.
+2. **PythonAnywhere free tier**: create a Flask web app pointing at `app/app.py`, and set the env vars in the WSGI file. You get HTTPS on `yourname.pythonanywhere.com`. SQLite works fine at club scale.
+3. **Raspberry Pi on the club wifi** (Docker works on a Pi too): only works for members who are on that wifi, and you'll need a fixed IP. There is no HTTPS unless you set it up. Fine if everyone uses the club wifi.
 
 Use HTTPS anywhere public. Basic auth sends the admin password with every request.
 
-**Back up `rangelog.db`.** These are safety records. A daily `sqlite3 rangelog.db ".backup backup-$(date +%F).db"` from cron is enough.
+**Back up `db/rangelog.db`.** These are safety records. A daily `sqlite3 db/rangelog.db ".backup backup-$(date +%F).db"` from cron is enough, and works while the app is running.
 
 ## Caveats
 

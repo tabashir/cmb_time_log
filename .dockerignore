@@ -1,0 +1,9 @@
+# Only app/ and rootfs/ go into the build context.
+*
+!app/
+!rootfs/
+**/__pycache__
+**/.venv
+**/*.db
+**/secret_key
+**/qr*.png

@@ -1,0 +1,19 @@
+services:
+  rangelog:
+    build: .
+    image: cmb-time-log:latest
+    restart: unless-stopped
+    ports:
+      - "${HOST_PORT:-8000}:8000"
+    environment:
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      KEYHOLDER_PIN: ${KEYHOLDER_PIN:-}
+      SECRET_KEY: ${SECRET_KEY:-}
+      TZ: ${TZ:-Europe/London}
+      MAX_OPEN_HOURS: ${MAX_OPEN_HOURS:-3}
+      CLUB_NAME: ${CLUB_NAME:-Range Log}
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      DATA_DIR: /db
+    volumes:
+      - ./db:/db
