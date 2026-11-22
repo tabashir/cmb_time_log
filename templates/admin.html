@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}{{ club }} — admin{% endblock %}
+{% block mainclass %}wide{% endblock %}
+{% block content %}
+<h1>{{ club }} — admin</h1>
+<nav class="admin"><a href="{{ url_for('admin') }}">Today &amp; entries</a><a href="{{ url_for('admin_usage') }}">Usage by day / month</a></nav>
+
+<h2>On the range now ({{ present | length }})</h2>
+{% if present %}
+  <ul>
+  {% for r in present %}<li><strong>{{ r.name }}</strong> — in since {{ r.event_time | hm }}</li>{% endfor %}
+  </ul>
+{% else %}
+  <p class="small">Range empty.</p>
+{% endif %}
+
+{% if missing %}
+<h2>Missing sign-out ({{ missing | length }})</h2>
+<p class="small">Signed in on a previous day and never signed out. Not counted as present.</p>
+<ul>
+{% for r in missing %}<li><strong>{{ r.name }}</strong> — signed in {{ r.event_time[:10] }} {{ r.event_time | hm }}</li>{% endfor %}
+</ul>
+{% endif %}
+
+<h2>Range usage for {{ day.date.strftime('%a %d %b %Y') }}</h2>
+<form class="filters" method="get">
+  <div><label for="day">Date</label><input type="date" id="day" name="day" value="{{ day.date.isoformat() }}"></div>
+  {% for k, v in filters.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+  <button type="submit">Show</button>
+</form>
+<p><span class="big">{{ day.rounded_hours | hours }}</span> rounded &nbsp;·&nbsp; {{ day.raw_seconds | dur }} actual &nbsp;·&nbsp; {{ day.members }} member{{ '' if day.members == 1 else 's' }}</p>
+<p>Occupied: {% for a, b in day.periods %}{{ a.strftime('%H:%M') }}–{{ '24:00' if b.date() > day.date else b.strftime('%H:%M') }}{{ ', ' if not loop.last }}{% else %}none{% endfor %}</p>
+{% if flags_text(day) %}<p class="flag">⚑ {{ flags_text(day) }}</p>{% endif %}
+<p class="small">Usage = time at least one person was on the range (overlaps counted once), from the times members entered. Rounded to the nearest 0.5 h, half-up (1h15 → 1.5 h, 1h14 → 1.0 h). A sign-in with no sign-out is closed after {{ max_open_h }} h, at midnight, or at that person's next sign-in, whichever is first, and flagged as estimated. Sign-ins from today with no sign-out count up to now. Sign-outs with no sign-in are ignored and flagged. Sessions past midnight are split across days.</p>
+
+<h2>Entries</h2>
+<form class="filters" method="get">
+  <div><label for="from">From</label><input type="date" id="from" name="from" value="{{ filters.from }}"></div>
+  <div><label for="to">To</label><input type="date" id="to" name="to" value="{{ filters.to }}"></div>
+  <div><label for="fname">Name contains</label><input type="text" id="fname" name="name" value="{{ filters.name }}"></div>
+  <input type="hidden" name="day" value="{{ day.date.isoformat() }}">
+  <button type="submit">Filter</button>
+  <a class="button" href="{{ url_for('export_csv', **filters) }}">Download CSV</a>
+</form>
+
+<p class="small">{{ rows | length }} entries. <span class="flag">⚑</span> = entered time differs from when the server received it by over 15 min (back-dated or wrong phone clock).</p>
+<div class="tablewrap">
+<table>
+  <thead><tr><th>Date</th><th>Time</th><th>Name</th><th>Action</th><th>Received</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr>
+      <td>{{ r.event_time[:10] }}</td>
+      <td>{{ r.event_time | hm }}</td>
+      <td>{{ r.name }}</td>
+      <td class="tag-{{ r.action }}">{{ 'IN' if r.action == 'in' else 'OUT' }}</td>
+      <td>{{ r.received_at.replace('T', ' ') }}{% if drift(r) %} <span class="flag" title="Time edited or phone clock off">⚑</span>{% endif %}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="5" class="small">No entries for this filter.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}

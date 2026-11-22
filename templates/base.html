@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{% block title %}{{ club }}{% endblock %}</title>
+<style>
+  :root { --bg:#f4f5f2; --fg:#1d1f1c; --muted:#666; --card:#fff; --line:#d8dbd4;
+          --in:#1f7a3a; --out:#b3261e; --ok-bg:#e3f4e7; --err-bg:#fbe4e2; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#151614; --fg:#ecede9; --muted:#a3a59f; --card:#1f201d; --line:#353731;
+            --in:#3fa95f; --out:#e0574d; --ok-bg:#1d3324; --err-bg:#3a1f1d; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font: 18px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 520px; margin: 0 auto; padding: 20px 16px 40px; }
+  main.wide { max-width: 1100px; }
+  h1 { font-size: 1.5rem; margin: 0 0 16px; }
+  h2 { font-size: 1.15rem; margin: 24px 0 8px; }
+  label { display:block; font-weight:600; margin: 14px 0 6px; }
+  input[type=text], input[type=datetime-local], input[type=date] {
+    width:100%; font-size:1.1rem; padding:14px 12px; border:1px solid var(--line);
+    border-radius:10px; background:var(--card); color:var(--fg); }
+  .buttons { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:22px; }
+  .btn { font-size:1.25rem; font-weight:700; padding:22px 10px; border:0; border-radius:14px;
+         color:#fff; cursor:pointer; min-height:72px; }
+  .btn.in { background:var(--in); } .btn.out { background:var(--out); }
+  .btn.dim { opacity:.45; }
+  .btn.pick { outline:4px solid var(--fg); outline-offset:2px; }
+  .msg { padding:14px; border-radius:10px; margin-bottom:16px; font-weight:600; }
+  .msg.ok { background:var(--ok-bg); } .msg.error { background:var(--err-bg); }
+  .status { color:var(--muted); margin:4px 0 0; }
+  .small { font-size:.85rem; color:var(--muted); }
+  .linkbtn { background:none; border:0; padding:0; color:var(--muted); text-decoration:underline;
+             font:inherit; cursor:pointer; }
+  table { border-collapse:collapse; width:100%; font-size:.9rem; background:var(--card); }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); }
+  .tablewrap { overflow-x:auto; }
+  .filters { display:flex; flex-wrap:wrap; gap:10px; align-items:end; }
+  .filters div { flex:1 1 140px; } .filters label { margin:0 0 4px; font-size:.9rem; }
+  .filters input { padding:8px; font-size:1rem; }
+  .filters button, a.button { padding:9px 14px; font-size:1rem; border-radius:8px; border:1px solid var(--line);
+         background:var(--card); color:var(--fg); text-decoration:none; cursor:pointer; }
+  .tag-in { color:var(--in); font-weight:700; } .tag-out { color:var(--out); font-weight:700; }
+  .flag { color:var(--out); }
+  .occupancy { font-weight:700; margin:-8px 0 8px; }
+  nav.admin { margin:-6px 0 12px; } nav.admin a { margin-right:14px; color:var(--fg); }
+  .big { font-size:1.4rem; font-weight:700; }
+</style>
+</head>
+<body>
+<main class="{% block mainclass %}{% endblock %}">
+{% with msgs = get_flashed_messages(with_categories=true) %}
+  {% for cat, m in msgs %}<div class="msg {{ cat }}" role="status">{{ m }}</div>{% endfor %}
+{% endwith %}
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

@@ -1,0 +1,396 @@
+"""Range sign-in/sign-out log. Flask + sqlite3, single file.
+
+Run:  python app.py            (dev server on 0.0.0.0:5000)
+Env:  ADMIN_PASSWORD  - required to use /admin (admin is disabled if unset)
+      ADMIN_USER      - basic-auth username (default: admin)
+      DB_PATH         - sqlite file (default: ./rangelog.db)
+      SECRET_KEY      - signs the flash cookie (default: generated, saved next to the DB)
+      CLUB_NAME       - shown in page titles (default: Range Log)
+      MAX_OPEN_HOURS  - cap for a sign-in never signed out (default: 3)
+"""
+import csv
+import hmac
+import io
+import os
+import re
+import secrets
+import sqlite3
+from datetime import date, datetime, timedelta
+from functools import wraps
+
+from flask import (Flask, Response, flash, g, redirect, render_template,
+                   request, url_for)
+
+import usage
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.environ.get("DB_PATH", os.path.join(HERE, "rangelog.db"))
+CLUB_NAME = os.environ.get("CLUB_NAME", "Range Log")
+ADMIN_USER = os.environ.get("ADMIN_USER", "admin")
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
+NAME_MAX = 60
+COOKIE_NAME = "member_name"
+COOKIE_AGE = 365 * 24 * 3600
+# Flag entries whose stated time differs from server receipt by more than this.
+DRIFT_FLAG = timedelta(minutes=15)
+MAX_OPEN = timedelta(hours=float(os.environ.get("MAX_OPEN_HOURS", 3)))
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS entries (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL,
+    name_key    TEXT NOT NULL,          -- lower-cased name for matching
+    action      TEXT NOT NULL CHECK (action IN ('in', 'out')),
+    event_time  TEXT NOT NULL,          -- local time as entered: YYYY-MM-DDTHH:MM
+    received_at TEXT NOT NULL,          -- server local time when POST arrived
+    ip          TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_entries_event ON entries(event_time);
+CREATE INDEX IF NOT EXISTS idx_entries_name ON entries(name_key, event_time);
+"""
+
+
+def _secret_key():
+    if os.environ.get("SECRET_KEY"):
+        return os.environ["SECRET_KEY"]
+    path = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "secret_key")
+    if not os.path.exists(path):
+        with open(path, "w") as f:
+            f.write(secrets.token_hex(32))
+        os.chmod(path, 0o600)
+    with open(path) as f:
+        return f.read().strip()
+
+
+app = Flask(__name__)
+app.config.update(
+    SECRET_KEY=_secret_key(),
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_HTTPONLY=True,
+)
+
+
+# ---------- db ----------
+
+def db():
+    if "db" not in g:
+        g.db = sqlite3.connect(DB_PATH)
+        g.db.row_factory = sqlite3.Row
+    return g.db
+
+
+@app.teardown_appcontext
+def close_db(exc):
+    conn = g.pop("db", None)
+    if conn is not None:
+        conn.close()
+
+
+def init_db():
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.executescript(SCHEMA)
+
+
+init_db()
+
+
+# ---------- helpers ----------
+
+def clean_name(raw):
+    name = re.sub(r"\s+", " ", (raw or "")).strip()
+    return name[:NAME_MAX]
+
+
+def now_local():
+    return datetime.now().replace(second=0, microsecond=0)
+
+
+def parse_event_time(raw):
+    """Accept datetime-local value (YYYY-MM-DDTHH:MM[:SS]); None if invalid."""
+    try:
+        return datetime.fromisoformat((raw or "").strip()).replace(second=0, microsecond=0, tzinfo=None)
+    except ValueError:
+        return None
+
+
+def fmt_iso(dt):
+    return dt.strftime("%Y-%m-%dT%H:%M")
+
+
+def last_entry(name_key):
+    return db().execute(
+        "SELECT * FROM entries WHERE name_key = ? ORDER BY event_time DESC, id DESC LIMIT 1",
+        (name_key,),
+    ).fetchone()
+
+
+def latest_per_person():
+    return db().execute(
+        "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY name_key ORDER BY event_time DESC, id DESC) AS rn"
+        " FROM entries) WHERE rn = 1"
+    ).fetchall()
+
+
+def current_presence():
+    """(present, missing_signout) - see usage.presence."""
+    return usage.presence(latest_per_person(), datetime.now())
+
+
+def usage_days(start, end):
+    """Daily usage dicts for start..end. Loads a margin either side so sessions
+    crossing midnight and long-open sign-ins pair correctly."""
+    rows = db().execute(
+        "SELECT * FROM entries WHERE event_time >= ? AND event_time < ? ORDER BY event_time, id",
+        ((start - timedelta(days=2)).isoformat(), (end + timedelta(days=2)).isoformat()),
+    ).fetchall()
+    return usage.usage_range(rows, start, end, datetime.now(), max_open=MAX_OPEN)
+
+
+@app.template_filter("hm")
+def hm(iso):
+    return iso[11:16]
+
+
+@app.template_filter("nice")
+def nice(iso):
+    dt = datetime.fromisoformat(iso)
+    if dt.date() == date.today():
+        return f"{dt:%H:%M} today"
+    if dt.date() == date.today() - timedelta(days=1):
+        return f"{dt:%H:%M} yesterday"
+    return f"{dt:%H:%M} on {dt:%a %d %b %Y}"
+
+
+@app.template_filter("dur")
+def dur(seconds):
+    return usage.fmt_duration(seconds)
+
+
+@app.template_filter("hours")
+def hours(h):
+    return f"{h:g} h"
+
+
+# ---------- member page ----------
+
+@app.get("/")
+def index():
+    name = clean_name(request.args.get("name") or request.cookies.get(COOKIE_NAME, ""))
+    action = request.args.get("action")
+    if action not in ("in", "out"):
+        action = None
+    status = last_entry(name.lower()) if name else None
+    return render_template(
+        "index.html",
+        club=CLUB_NAME,
+        name=name,
+        action=action,
+        status=status,
+        present_count=len(current_presence()[0]),
+        server_now=fmt_iso(now_local()),
+        name_max=NAME_MAX,
+    )
+
+
+@app.post("/log")
+def log():
+    name = clean_name(request.form.get("name"))
+    action = request.form.get("action")
+    if not name:
+        flash("Please enter your name.", "error")
+        return redirect(url_for("index"))
+    if action not in ("in", "out"):
+        flash("Choose Sign in or Sign out.", "error")
+        return redirect(url_for("index", name=name))
+
+    received = now_local()
+    event = parse_event_time(request.form.get("event_time")) or received
+    db().execute(
+        "INSERT INTO entries (name, name_key, action, event_time, received_at, ip) VALUES (?, ?, ?, ?, ?, ?)",
+        (name, name.lower(), action, fmt_iso(event), received.isoformat(timespec="seconds"),
+         request.headers.get("X-Forwarded-For", request.remote_addr)),
+    )
+    db().commit()
+
+    verb = "Signed in" if action == "in" else "Signed out"
+    when = f"{event:%H:%M}" if event.date() == received.date() else f"{event:%H:%M} on {event:%d %b %Y}"
+    flash(f"{verb}: {name} at {when}", "ok")
+    resp = redirect(url_for("index"))
+    resp.set_cookie(COOKIE_NAME, name, max_age=COOKIE_AGE, samesite="Lax",
+                    httponly=True, secure=request.is_secure)
+    return resp
+
+
+@app.post("/forget")
+def forget():
+    resp = redirect(url_for("index"))
+    resp.delete_cookie(COOKIE_NAME)
+    return resp
+
+
+# ---------- admin ----------
+
+def admin_required(f):
+    @wraps(f)
+    def wrapper(*args, **kwargs):
+        if not ADMIN_PASSWORD:
+            return Response("Admin disabled: set ADMIN_PASSWORD.", 503)
+        auth = request.authorization
+        ok = (auth is not None and auth.type == "basic"
+              and hmac.compare_digest((auth.username or "").encode(), ADMIN_USER.encode())
+              and hmac.compare_digest((auth.password or "").encode(), ADMIN_PASSWORD.encode()))
+        if not ok:
+            return Response("Login required.", 401, {"WWW-Authenticate": 'Basic realm="Range admin"'})
+        return f(*args, **kwargs)
+    return wrapper
+
+
+def filtered_entries():
+    today = date.today()
+    start = request.args.get("from") or (today - timedelta(days=30)).isoformat()
+    end = request.args.get("to") or today.isoformat()
+    name = clean_name(request.args.get("name"))
+    try:
+        date.fromisoformat(start)
+        date.fromisoformat(end)
+    except ValueError:
+        start, end = (today - timedelta(days=30)).isoformat(), today.isoformat()
+    sql = "SELECT * FROM entries WHERE substr(event_time, 1, 10) BETWEEN ? AND ?"
+    params = [start, end]
+    if name:
+        sql += " AND name_key LIKE ?"
+        params.append(f"%{name.lower()}%")
+    sql += " ORDER BY event_time DESC, id DESC"
+    return db().execute(sql, params).fetchall(), {"from": start, "to": end, "name": name}
+
+
+def drift_flag(row):
+    ev = datetime.fromisoformat(row["event_time"])
+    rx = datetime.fromisoformat(row["received_at"])
+    return abs(ev - rx) > DRIFT_FLAG
+
+
+def arg_date(key, default):
+    try:
+        return date.fromisoformat(request.args.get(key, ""))
+    except ValueError:
+        return default
+
+
+def usage_range_args():
+    """from/to for usage tables. Default: 1 Jan this year .. today. ?year=YYYY shortcut."""
+    today = date.today()
+    year = request.args.get("year", "")
+    if year.isdigit() and len(year) == 4:
+        start, end = date(int(year), 1, 1), date(int(year), 12, 31)
+    else:
+        start = arg_date("from", date(today.year, 1, 1))
+        end = arg_date("to", today)
+    end = min(end, today)
+    if start > end:
+        start = end
+    if (end - start).days > 3 * 366:    # keep it cheap
+        start = end - timedelta(days=3 * 366)
+    return start, end
+
+
+def csv_response(header, rows, fname):
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(header)
+    for r in rows:
+        # Prefix formula-like text so Excel doesn't execute it.
+        w.writerow(["'" + c if isinstance(c, str) and c and c[0] in "=+-@" else c for c in r])
+    return Response(buf.getvalue(), mimetype="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+def flags_text(d):
+    out = []
+    if d["estimated"]:
+        out.append("estimated (missing sign-out: " + ", ".join(d["estimated"]) + ")")
+    if d["unmatched"]:
+        out.append("sign-out without sign-in: " + ", ".join(d["unmatched"]))
+    if d.get("ongoing"):
+        out.append("in progress: " + ", ".join(d["ongoing"]))
+    return "; ".join(out)
+
+
+@app.get("/admin")
+@admin_required
+def admin():
+    rows, filters = filtered_entries()
+    present, missing = current_presence()
+    day = arg_date("day", date.today())
+    return render_template(
+        "admin.html",
+        club=CLUB_NAME,
+        rows=rows,
+        filters=filters,
+        present=present,
+        missing=missing,
+        day=usage_days(day, day)[0],
+        max_open_h=f"{MAX_OPEN.total_seconds() / 3600:g}",
+        drift=drift_flag,
+        flags_text=flags_text,
+    )
+
+
+@app.get("/admin/usage")
+@admin_required
+def admin_usage():
+    start, end = usage_range_args()
+    days = usage_days(start, end)
+    return render_template(
+        "usage.html",
+        club=CLUB_NAME,
+        start=start,
+        end=end,
+        days=[d for d in reversed(days) if d["members"] or d["unmatched"]],
+        months=list(reversed(usage.monthly(days))),
+        max_open_h=f"{MAX_OPEN.total_seconds() / 3600:g}",
+        flags_text=flags_text,
+        this_year=date.today().year,
+    )
+
+
+@app.get("/admin/export.csv")
+@admin_required
+def export_csv():
+    rows, filters = filtered_entries()
+    return csv_response(
+        ["id", "name", "action", "event_time", "received_at", "ip"],
+        [[r["id"], r["name"], r["action"], r["event_time"], r["received_at"], r["ip"]] for r in reversed(rows)],
+        f"range-log_{filters['from']}_{filters['to']}.csv",
+    )
+
+
+@app.get("/admin/usage-daily.csv")
+@admin_required
+def export_daily():
+    start, end = usage_range_args()
+    days = usage_days(start, end)
+    return csv_response(
+        ["date", "rounded_hours", "raw_minutes", "members", "periods", "flags"],
+        [[d["date"].isoformat(), d["rounded_hours"], d["raw_seconds"] // 60, d["members"],
+          " ".join(f"{a:%H:%M}-{'24:00' if b.date() > d['date'] else f'{b:%H:%M}'}" for a, b in d["periods"]),
+          flags_text(d)] for d in days],
+        f"range-usage-daily_{start}_{end}.csv",
+    )
+
+
+@app.get("/admin/usage-monthly.csv")
+@admin_required
+def export_monthly():
+    start, end = usage_range_args()
+    months = usage.monthly(usage_days(start, end))
+    return csv_response(
+        ["month", "hours", "days_used", "members", "includes_estimated", "includes_unmatched_signout"],
+        [[m["month"], m["hours"], m["days_used"], m["members"],
+          "yes" if m["estimated"] else "", "yes" if m["unmatched"] else ""] for m in months],
+        f"range-usage-monthly_{start}_{end}.csv",
+    )
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=bool(os.environ.get("FLASK_DEBUG")))

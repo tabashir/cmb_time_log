@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ club }}</h1>
+<p class="occupancy">{% if present_count == 0 %}Range empty{% elif present_count == 1 %}1 person on the range{% else %}{{ present_count }} people on the range{% endif %}</p>
+
+<form method="post" action="{{ url_for('log') }}" autocomplete="on">
+  <label for="name">Your name</label>
+  <input type="text" id="name" name="name" value="{{ name }}" maxlength="{{ name_max }}"
+         required autocomplete="name" autocapitalize="words" {% if not name %}autofocus{% endif %}>
+  {% if status %}
+    <p class="status">You last signed <strong>{{ status.action }}</strong> at {{ status.event_time | nice }}.</p>
+  {% endif %}
+
+  <label for="event_time">Date &amp; time</label>
+  <input type="datetime-local" id="event_time" name="event_time" value="{{ server_now }}" required>
+  <p class="small">Defaults to now. Change it only if you forgot to log at the time.</p>
+
+  <div class="buttons">
+    <button class="btn in {% if action == 'out' %}dim{% elif action == 'in' %}pick{% endif %}"
+            type="submit" name="action" value="in">Sign in</button>
+    <button class="btn out {% if action == 'in' %}dim{% elif action == 'out' %}pick{% endif %}"
+            type="submit" name="action" value="out">Sign out</button>
+  </div>
+</form>
+
+{% if name %}
+<form method="post" action="{{ url_for('forget') }}" style="margin-top:28px">
+  <button class="linkbtn small" type="submit">Not {{ name }}? Forget my name on this phone</button>
+</form>
+{% endif %}
+
+<script>
+  // Fill the time from the phone's own clock (correct local timezone) unless the user has edited it.
+  (function () {
+    var el = document.getElementById("event_time"), touched = false;
+    el.addEventListener("input", function () { touched = true; });
+    function pad(n) { return String(n).padStart(2, "0"); }
+    function fill() {
+      if (touched) return;
+      var d = new Date();
+      el.value = d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) +
+                 "T" + pad(d.getHours()) + ":" + pad(d.getMinutes());
+    }
+    fill();
+    setInterval(fill, 20000);                       // keep current if the page is left open
+    window.addEventListener("pageshow", fill);      // and when returning via back button
+  })();
+</script>
+{% endblock %}
