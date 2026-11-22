@@ -24,7 +24,7 @@ Edit `.env` first: at least `ADMIN_PASSWORD`. Then open http://localhost:8000 (c
 
 - Logs: `docker compose logs -f`
 - Stop: `docker compose down`
-- Tests in the container: `docker compose exec rangelog python -m unittest -v test_usage`
+- Tests in the container: `docker compose exec rangelog python -m unittest -v test_usage test_members`
 - Status: `docker compose ps` shows the healthcheck result (an HTTP GET of `/` every 30 s).
 - File ownership: the container starts as root only long enough to create `/db` and chown its contents to `PUID:PGID` (default `1000:1000`). It then runs gunicorn as that user. Set `PUID`/`PGID` in `.env` to your host user (`id -u` / `id -g`) so the files in `./db` are yours.
 - Timezone: the image includes tzdata, and `TZ` (default `Europe/London`) controls what "today" and "on the range now" mean. Set it to the club's timezone.
@@ -40,7 +40,7 @@ ADMIN_PASSWORD=changeme .venv/bin/python app.py
 
 Open http://localhost:5000 (members) and http://localhost:5000/admin (user `admin`, the password you set). Data goes in `../db` (the project's `db/`) unless `DATA_DIR` is set. To try it from your phone on the same wifi, use `http://<your-pc-ip>:5000`.
 
-Run the tests (from `app/`): `.venv/bin/python -m unittest -v test_usage`
+Run the tests (from `app/`): `.venv/bin/python -m unittest -v test_usage test_members`
 
 ## Environment variables
 
@@ -62,8 +62,11 @@ Run the tests (from `app/`): `.venv/bin/python -m unittest -v test_usage`
 ## Pages
 
 - `/`: the member page. `?name=Jez` pre-fills the name. `?action=in` or `?action=out` highlights a button. Opening the page never creates a record: you have to press a button (POST). After submitting you are redirected back with a confirmation such as "Signed in: Jez at 14:32". It also shows "N people on the range" or "Range empty". Names are only shown on the admin pages.
+- **Arrows**: signing in requires the number of arrows each person is carrying, a whole number from 0 to 99 (0 for a spectator or a child who isn't shooting). The server checks it. If any count is missing or invalid, the whole submission is rejected and nothing is saved. Sign-outs don't need a count.
+- **Companions** (family who usually come along): type a name in "Add person" and tap **+**. Each remembered companion then gets a row with a tick box, the name, an arrows box and a **×** to forget them. Sign in and Sign out apply to you plus everyone ticked. That creates one entry per person, all at the same time and in one transaction, each recording who submitted it. A name left in the "Add person" box when you press Sign in is included too. You can have up to 5 companions. Names are cleaned up the same way as the main name, and duplicates (including your own name) are dropped. Add and remove are ordinary form posts, so they work without JavaScript, and they only change the cookie, never the log. Untick someone to sign the others in or out without them.
+- **The remember-me cookie** (`member`) holds your name, your arrow count, and each companion's name, arrow count and last tick state, so the boxes are pre-ticked as last time. It is base64 JSON of about 1 KB at most, lasts 1 year, and is HttpOnly and SameSite=Lax. A broken or oversized cookie is ignored and you start fresh. An old `member_name` cookie from before this feature is still read for the name.
 - **Close range** (a small button at the bottom of the member page, kept separate from Sign in/out): signs out everyone on the range at the time in the date/time field, and records who closed up. A confirmation page lists who will be signed out ("This will sign out: Alice, Bob") and asks for the PIN if `KEYHOLDER_PIN` is set. Nothing is written until you confirm. The closer is signed out too if they were signed in. If nobody is present, the closure is still recorded as proof the range was checked and locked. The closing time must be today and can't be in the future.
-- `/admin`: who is on the range now, missing sign-outs, the usage for one chosen day (occupied periods, actual and rounded hours), and all entries with date and name filters plus CSV.
+- `/admin`: who is on the range now (with arrow counts and a total, e.g. "4 people, 36 arrows", plus "signed in by X" for companions), missing sign-outs, the usage for one chosen day (occupied periods, actual and rounded hours), and all entries with date and name filters plus CSV.
 - `/admin/usage`: usage by month and by day for a date range (defaults to this year; there are year buttons). CSV: `/admin/usage-daily.csv`, `/admin/usage-monthly.csv`, both taking `?from=YYYY-MM-DD&to=YYYY-MM-DD` or `?year=YYYY`.
 
 ## How the figures are calculated
@@ -77,6 +80,7 @@ All calculations use the time the member entered, not the time the server receiv
 - **Range closure**: a closure at time T signs out everyone whose latest entry is a sign-in from that day at or before T. People who signed in after T are not signed out by it, and anyone signing in after a closure is present again as normal. Stale sign-ins from earlier days are left alone and stay as estimated missing sign-outs. Closure sign-outs count as normal sign-outs, so the day is not marked as estimated. They are marked "range closed by X" in the entries list and `source=closure` in the CSV. The closures themselves are listed on `/admin` (CSV: `/admin/closures.csv`).
 - **Visits over midnight** are split between the two days.
 - **Monthly hours**: the sum of that month's rounded daily figures, so the monthly total matches the daily table exactly. Days used means days with any usage. Members means distinct names. Months containing estimated sign-outs are flagged.
+- The entries list shows arrows and "(by X)" when someone else submitted the entry. The entries CSV has `arrows` and `submitted_by` columns.
 - Names are matched case-insensitively, after trimming and collapsing spaces.
 
 ## Make the QR code
@@ -109,4 +113,4 @@ Use HTTPS anywhere public. Basic auth sends the admin password with every reques
 - Times can be edited, so people can back-date entries. That is deliberate, for members who forget. Back-dated entries are flagged ⚑ in admin.
 - Records cannot be edited or deleted through the app. To correct something, add the missing sign-out, or edit the DB with `sqlite3`.
 - `KEYHOLDER_PIN` is a deterrent against accidental or casual closing, not real security: there is no rate limit on guessing it.
-- The member page has no CSRF token. The worst a hostile site could do is add a fake entry, and cookies are SameSite=Lax. The admin pages are read-only. Existing databases are migrated automatically on start-up (a `closures` table and an `entries.closure_id` column are added).
+- The member page has no CSRF token. The worst a hostile site could do is add a fake entry, and cookies are SameSite=Lax. The admin pages are read-only. Existing databases are migrated automatically on start-up (a `closures` table and the `entries.closure_id`, `arrows` and `submitted_by` columns are added). Entries made before that have no arrow count.

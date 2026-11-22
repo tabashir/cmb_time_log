@@ -4,11 +4,49 @@
 <p class="occupancy">{% if present_count == 0 %}Range empty{% elif present_count == 1 %}1 person on the range{% else %}{{ present_count }} people on the range{% endif %}</p>
 
 <form id="logform" method="post" action="{{ url_for('log') }}" autocomplete="on">
-  <label for="name">Your name</label>
-  <input type="text" id="name" name="name" value="{{ name }}" maxlength="{{ name_max }}"
-         required autocomplete="name" autocapitalize="words" {% if not name %}autofocus{% endif %}>
-  {% if status %}
-    <p class="status">You last signed <strong>{{ status.action }}</strong> at {{ status.event_time | nice }}.</p>
+  {# First submit button = what Enter in a text box does: save/add, never sign in by accident. #}
+  <button class="sr-only" type="submit" name="op" value="add" formnovalidate tabindex="-1" aria-hidden="true">Save</button>
+
+  <div class="row">
+    <div class="grow">
+      <label for="name">Your name</label>
+      <input type="text" id="name" name="name" value="{{ name }}" maxlength="{{ name_max }}"
+             required autocomplete="name" autocapitalize="words" {% if not name %}autofocus{% endif %}>
+    </div>
+    <div class="arrows">
+      <label for="arrows">Arrows</label>
+      <input type="number" id="arrows" name="arrows" value="{{ arrows }}" min="0" max="{{ arrows_max }}"
+             inputmode="numeric" placeholder="0">
+    </div>
+  </div>
+
+  {% if companions %}
+  <p class="small" style="margin:14px 0 0">With you (tick who's here today):</p>
+  {% for c in companions %}
+  <div class="row comp">
+    <label class="grow check"><input type="checkbox" name="c{{ loop.index0 }}_on" value="1" {% if c.checked %}checked{% endif %}> {{ c.name }}</label>
+    <input type="hidden" name="c{{ loop.index0 }}_name" value="{{ c.name }}">
+    <div class="arrows"><input type="number" name="c{{ loop.index0 }}_arrows" value="{{ '' if c.arrows is none else c.arrows }}"
+         min="0" max="{{ arrows_max }}" inputmode="numeric" placeholder="0" aria-label="Arrows for {{ c.name }}"></div>
+    <button class="x" type="submit" name="op" value="remove:{{ loop.index0 }}" formnovalidate
+            title="Forget {{ c.name }} on this phone" aria-label="Remove {{ c.name }}">×</button>
+  </div>
+  {% endfor %}
+  {% endif %}
+
+  {% if can_add %}
+  <div class="row comp">
+    <input class="grow" type="text" name="add_name" maxlength="{{ name_max }}" placeholder="Add person (e.g. family)"
+           autocapitalize="words" aria-label="Add person">
+    <div class="arrows"><input type="number" name="add_arrows" min="0" max="{{ arrows_max }}" inputmode="numeric"
+         placeholder="0" aria-label="Arrows for added person"></div>
+    <button class="x add" type="submit" name="op" value="add" formnovalidate aria-label="Add person">+</button>
+  </div>
+  {% endif %}
+  <p class="small">Arrows are required when signing in (0 if not shooting). Sign in/out applies to you and everyone ticked.</p>
+
+  {% if statuses %}
+    <p class="status">{% for n, e in statuses %}{{ n }}: signed <strong>{{ e.action }}</strong> {{ e.event_time | nice }}{{ ' · ' if not loop.last }}{% endfor %}</p>
   {% endif %}
 
   <label for="event_time">Date &amp; time</label>

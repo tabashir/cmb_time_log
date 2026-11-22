@@ -19,7 +19,7 @@ Rules (also shown in the admin UI):
   rounded to the nearest 0.5 h, half-up (1h15 -> 1.5 h, 1h14 -> 1.0 h).
 """
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import datetime, time, timedelta
 
 DEFAULT_MAX_OPEN = timedelta(hours=3)
 DEFAULT_MAX_SPAN = timedelta(hours=24)

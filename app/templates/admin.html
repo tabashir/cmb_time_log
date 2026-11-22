@@ -5,10 +5,10 @@
 <h1>{{ club }} — admin</h1>
 <nav class="admin"><a href="{{ url_for('admin') }}">Today &amp; entries</a><a href="{{ url_for('admin_usage') }}">Usage by day / month</a></nav>
 
-<h2>On the range now ({{ present | length }})</h2>
+<h2>On the range now: {{ present | length }} {{ 'person' if present | length == 1 else 'people' }}, {{ present_arrows }} arrow{{ '' if present_arrows == 1 else 's' }}</h2>
 {% if present %}
   <ul>
-  {% for r in present %}<li><strong>{{ r.name }}</strong> — in since {{ r.event_time | hm }}</li>{% endfor %}
+  {% for r in present %}<li><strong>{{ r.name }}</strong> — in since {{ r.event_time | hm }}, {{ '?' if r.arrows is none else r.arrows }} arrows{% if r.submitted_by and r.submitted_by | lower != r.name_key %} <span class="tag-closure">(signed in by {{ r.submitted_by }})</span>{% endif %}</li>{% endfor %}
   </ul>
 {% else %}
   <p class="small">Range empty.</p>
@@ -47,18 +47,19 @@
 <p class="small">{{ rows | length }} entries. <span class="flag">⚑</span> = entered time differs from when the server received it by over 15 min (back-dated or wrong phone clock).</p>
 <div class="tablewrap">
 <table>
-  <thead><tr><th>Date</th><th>Time</th><th>Name</th><th>Action</th><th>Received</th></tr></thead>
+  <thead><tr><th>Date</th><th>Time</th><th>Name</th><th>Action</th><th>Arrows</th><th>Received</th></tr></thead>
   <tbody>
   {% for r in rows %}
     <tr>
       <td>{{ r.event_time[:10] }}</td>
       <td>{{ r.event_time | hm }}</td>
-      <td>{{ r.name }}{% if r.closure_id %} <span class="tag-closure">(range closed by {{ r.closed_by }})</span>{% endif %}</td>
+      <td>{{ r.name }}{% if r.closure_id %} <span class="tag-closure">(range closed by {{ r.closed_by }})</span>{% elif r.submitted_by and r.submitted_by | lower != r.name_key %} <span class="tag-closure">(by {{ r.submitted_by }})</span>{% endif %}</td>
       <td class="tag-{{ r.action }}">{{ 'IN' if r.action == 'in' else 'OUT' }}</td>
+      <td>{{ '' if r.arrows is none else r.arrows }}</td>
       <td>{{ r.received_at.replace('T', ' ') }}{% if drift(r) %} <span class="flag" title="Time edited or phone clock off">⚑</span>{% endif %}</td>
     </tr>
   {% else %}
-    <tr><td colspan="5" class="small">No entries for this filter.</td></tr>
+    <tr><td colspan="6" class="small">No entries for this filter.</td></tr>
   {% endfor %}
   </tbody>
 </table>

@@ -53,6 +53,18 @@
                color:var(--fg); border:1px solid var(--muted); cursor:pointer; }
   .btn-close.go { background:var(--fg); color:var(--bg); font-weight:700; font-size:1.15rem; padding:16px 20px; }
   .tag-closure { font-size:.8rem; color:var(--muted); }
+  .row { display:flex; gap:10px; align-items:end; }
+  .row .grow { flex:1 1 auto; min-width:0; }
+  .row .arrows { flex:0 0 84px; }
+  .row.comp { margin-top:10px; align-items:center; }
+  .check { display:flex; align-items:center; gap:10px; margin:0; font-weight:600; font-size:1.05rem; }
+  .check input { width:26px; height:26px; }
+  input[type=number] { width:100%; font-size:1.1rem; padding:14px 8px; border:1px solid var(--line);
+    border-radius:10px; background:var(--card); color:var(--fg); }
+  .row.comp input[type=text] { padding:12px; }
+  .x { flex:0 0 44px; height:44px; font-size:1.4rem; border-radius:10px; border:1px solid var(--line);
+       background:var(--card); color:var(--fg); cursor:pointer; }
+  .sr-only { position:absolute; left:-9999px; width:1px; height:1px; overflow:hidden; }
 </style>
 </head>
 <body>

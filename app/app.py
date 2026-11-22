@@ -14,7 +14,6 @@ import csv
 import hmac
 import io
 import os
-import re
 import secrets
 import sqlite3
 from datetime import date, datetime, timedelta
@@ -23,7 +22,9 @@ from functools import wraps
 from flask import (Flask, Response, flash, g, redirect, render_template,
                    request, url_for)
 
+import members
 import usage
+from members import ARROWS_MAX, COMPANIONS_MAX, NAME_MAX, clean_name, parse_arrows
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("DATA_DIR") or os.path.join(os.path.dirname(HERE), "db")
@@ -31,8 +32,8 @@ DB_PATH = os.environ.get("DB_PATH") or os.path.join(DATA_DIR, "rangelog.db")
 CLUB_NAME = os.environ.get("CLUB_NAME", "Range Log")
 ADMIN_USER = os.environ.get("ADMIN_USER", "admin")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
-NAME_MAX = 60
-COOKIE_NAME = "member_name"
+COOKIE_NAME = "member"            # base64url JSON: name, arrows, companions
+OLD_COOKIE_NAME = "member_name"   # plain name, used before companions existed
 COOKIE_AGE = 365 * 24 * 3600
 # Flag entries whose stated time differs from server receipt by more than this.
 DRIFT_FLAG = timedelta(minutes=15)
@@ -109,10 +110,16 @@ def init_db():
     try:
         with conn:
             conn.executescript(SCHEMA)
+            # Columns added after the first release; migrate older DBs in place.
+            added = [("closure_id", "INTEGER REFERENCES closures(id)"),
+                     ("arrows", "INTEGER"),          # arrows carried, sign-ins only
+                     ("submitted_by", "TEXT")]       # who pressed the button (group sign-ins)
             cols = {r[1] for r in conn.execute("PRAGMA table_info(entries)")}
-            if "closure_id" not in cols:   # migrate DBs created before "Close range" existed
+            for col, ddl in added:
+                if col in cols:
+                    continue
                 try:
-                    conn.execute("ALTER TABLE entries ADD COLUMN closure_id INTEGER REFERENCES closures(id)")
+                    conn.execute(f"ALTER TABLE entries ADD COLUMN {col} {ddl}")
                 except sqlite3.OperationalError as e:   # another worker got there first
                     if "duplicate column" not in str(e):
                         raise
@@ -124,11 +131,6 @@ init_db()
 
 
 # ---------- helpers ----------
-
-def clean_name(raw):
-    name = re.sub(r"\s+", " ", (raw or "")).strip()
-    return name[:NAME_MAX]
-
 
 def now_local():
     return datetime.now().replace(second=0, microsecond=0)
@@ -202,58 +204,132 @@ def hours(h):
 
 # ---------- member page ----------
 
+def load_member_state():
+    st = members.load_state(request.cookies.get(COOKIE_NAME))
+    if not st["name"]:   # fall back to the pre-companions cookie
+        st["name"] = clean_name(request.cookies.get(OLD_COOKIE_NAME, ""))
+    return st
+
+
+def save_member_state(resp, state):
+    resp.set_cookie(COOKIE_NAME, members.dump_state(state), max_age=COOKIE_AGE, samesite="Lax",
+                    httponly=True, secure=request.is_secure)
+    if OLD_COOKIE_NAME in request.cookies:
+        resp.delete_cookie(OLD_COOKIE_NAME)
+    return resp
+
+
+def form_state():
+    """Member state as posted: main name/arrows plus companion rows (and the 'Add person' box,
+    which counts as a ticked companion). Returns (state, raw_main_arrows, raw_companion_arrows)."""
+    f = request.form
+    name = clean_name(f.get("name"))
+    rows, raw_arrows = [], {}
+    for i in range(COMPANIONS_MAX * 2):
+        cname = clean_name(f.get(f"c{i}_name"))
+        if cname:
+            rows.append({"name": cname, "arrows": f.get(f"c{i}_arrows", ""), "checked": bool(f.get(f"c{i}_on"))})
+            raw_arrows.setdefault(cname.lower(), f.get(f"c{i}_arrows", ""))
+    add = clean_name(f.get("add_name"))
+    if add:
+        rows.append({"name": add, "arrows": f.get("add_arrows", ""), "checked": True})
+        raw_arrows.setdefault(add.lower(), f.get("add_arrows", ""))
+    comps = members.normalise_companions(name, rows)
+    # Keep the last remembered arrow counts where the form left them blank/invalid.
+    prev = load_member_state()
+    prev_arrows = {c["name"].lower(): c["arrows"] for c in prev["companions"]}
+    for c in comps:
+        if c["arrows"] is None:
+            c["arrows"] = prev_arrows.get(c["name"].lower())
+    arrows = parse_arrows(f.get("arrows"))
+    state = {"name": name, "arrows": prev["arrows"] if arrows is None else arrows, "companions": comps}
+    return state, f.get("arrows", ""), raw_arrows
+
+
 @app.get("/")
 def index():
-    name = clean_name(request.args.get("name") or request.cookies.get(COOKIE_NAME, ""))
+    st = load_member_state()
+    name = clean_name(request.args.get("name")) or st["name"]
     action = request.args.get("action")
     if action not in ("in", "out"):
         action = None
-    status = last_entry(name.lower()) if name else None
+    people = [name] + [c["name"] for c in st["companions"]] if name else []
+    statuses = [(p, e) for p in people if (e := last_entry(p.lower()))]
     return render_template(
         "index.html",
         club=CLUB_NAME,
         name=name,
+        arrows="" if st["arrows"] is None else st["arrows"],
+        companions=st["companions"],
+        can_add=len(st["companions"]) < COMPANIONS_MAX,
         action=action,
-        status=status,
+        statuses=statuses,
         present_count=len(current_presence()[0]),
         server_now=fmt_iso(now_local()),
         name_max=NAME_MAX,
+        arrows_max=ARROWS_MAX,
     )
 
 
 @app.post("/log")
 def log():
-    name = clean_name(request.form.get("name"))
+    state, raw_main_arrows, raw_comp_arrows = form_state()
+    op = request.form.get("op", "")
     action = request.form.get("action")
+
+    # Add / remove a companion: edits the cookie only, writes nothing to the DB.
+    if op.startswith("remove:"):
+        idx = op.split(":", 1)[1]
+        if idx.isdigit() and int(idx) < len(state["companions"]):
+            state["companions"].pop(int(idx))
+        return save_member_state(redirect(url_for("index")), state)
+    if op == "add" or action not in ("in", "out"):
+        return save_member_state(redirect(url_for("index")), state)
+
+    def fail(msg):
+        flash(msg, "error")
+        return save_member_state(redirect(url_for("index")), state)
+
+    name = state["name"]
     if not name:
-        flash("Please enter your name.", "error")
-        return redirect(url_for("index"))
-    if action not in ("in", "out"):
-        flash("Choose Sign in or Sign out.", "error")
-        return redirect(url_for("index", name=name))
+        return fail("Please enter your name.")
+    # Arrows are validated from what was actually posted (not the remembered fallback).
+    group = [(name, parse_arrows(raw_main_arrows))] + [
+        (c["name"], parse_arrows(raw_comp_arrows.get(c["name"].lower(), "")))
+        for c in state["companions"] if c["checked"]]
+
+    if action == "in":
+        bad = [n for n, a in group if a is None]
+        if bad:
+            return fail(f"Enter the number of arrows (0–{ARROWS_MAX}) for: " + ", ".join(bad) + ". Nothing was saved.")
 
     received = now_local()
     event = parse_event_time(request.form.get("event_time")) or received
-    db().execute(
-        "INSERT INTO entries (name, name_key, action, event_time, received_at, ip) VALUES (?, ?, ?, ?, ?, ?)",
-        (name, name.lower(), action, fmt_iso(event), received.isoformat(timespec="seconds"),
-         request.headers.get("X-Forwarded-For", request.remote_addr)),
-    )
-    db().commit()
+    ip = request.headers.get("X-Forwarded-For", request.remote_addr)
+    conn = db()
+    with conn:   # whole group in one transaction
+        for n, a in group:
+            conn.execute(
+                "INSERT INTO entries (name, name_key, action, event_time, received_at, ip, arrows, submitted_by)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (n, n.lower(), action, fmt_iso(event), received.isoformat(timespec="seconds"), ip,
+                 a if action == "in" else None, name),
+            )
 
-    verb = "Signed in" if action == "in" else "Signed out"
     when = f"{event:%H:%M}" if event.date() == received.date() else f"{event:%H:%M} on {event:%d %b %Y}"
-    flash(f"{verb}: {name} at {when}", "ok")
-    resp = redirect(url_for("index"))
-    resp.set_cookie(COOKIE_NAME, name, max_age=COOKIE_AGE, samesite="Lax",
-                    httponly=True, secure=request.is_secure)
-    return resp
+    if action == "in":
+        who = ", ".join(f"{n} ({a} arrow{'' if a == 1 else 's'})" for n, a in group)
+        flash(f"Signed in: {who} at {when}", "ok")
+    else:
+        flash(f"Signed out: {', '.join(n for n, _ in group)} at {when}", "ok")
+    return save_member_state(redirect(url_for("index")), state)
 
 
 @app.post("/forget")
 def forget():
     resp = redirect(url_for("index"))
     resp.delete_cookie(COOKIE_NAME)
+    resp.delete_cookie(OLD_COOKIE_NAME)
     return resp
 
 
@@ -315,10 +391,9 @@ def close_range():
               + ", ".join(t["name"] for t in targets), "ok")
     else:
         flash(f"Range closed by {name} at {close_time:%H:%M} — nobody was signed in", "ok")
-    resp = redirect(url_for("index"))
-    resp.set_cookie(COOKIE_NAME, name, max_age=COOKIE_AGE, samesite="Lax",
-                    httponly=True, secure=request.is_secure)
-    return resp
+    st = load_member_state()
+    st["name"] = name
+    return save_member_state(redirect(url_for("index")), st)
 
 
 # ---------- admin ----------
@@ -429,6 +504,7 @@ def admin():
         rows=rows,
         filters=filters,
         present=present,
+        present_arrows=sum(r["arrows"] or 0 for r in present),
         missing=missing,
         day=usage_days(day, day)[0],
         day_closures=list(reversed(closures_between(day.isoformat(), day.isoformat()))),
@@ -462,8 +538,10 @@ def admin_usage():
 def export_csv():
     rows, filters = filtered_entries()
     return csv_response(
-        ["id", "name", "action", "event_time", "received_at", "ip", "source", "closure_id", "closed_by"],
+        ["id", "name", "action", "event_time", "received_at", "ip", "arrows", "submitted_by",
+         "source", "closure_id", "closed_by"],
         [[r["id"], r["name"], r["action"], r["event_time"], r["received_at"], r["ip"],
+          "" if r["arrows"] is None else r["arrows"], r["submitted_by"] or "",
           "closure" if r["closure_id"] else "member", r["closure_id"] or "", r["closed_by"] or ""]
          for r in reversed(rows)],
         f"range-log_{filters['from']}_{filters['to']}.csv",
