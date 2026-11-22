@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>{% block title %}{{ club }}{% endblock %}</title>
+<link rel="icon" type="image/png" href="{{ url_for('static', filename='favicon.png') }}">
+<link rel="apple-touch-icon" href="{{ url_for('static', filename='apple-touch-icon.png') }}">
 {% block head %}{% endblock %}
 <style>
   :root { color-scheme: light dark; --bg:#f4f5f2; --fg:#151714; --muted:#4a4d47; --card:#fff; --line:#b9bdb3;
@@ -34,6 +36,16 @@
   input[type=datetime-local]::-webkit-date-and-time-value { text-align:left; }
   input::placeholder { color:var(--muted); opacity:.7; }
 
+  .site { margin:0 0 6px; }
+  .brand { display:inline-flex; align-items:center; gap:12px; min-height:48px; color:var(--fg); text-decoration:none; }
+  .logo-wrap { display:inline-flex; border-radius:10px; }
+  .logo-wrap img { display:block; height:48px; width:auto; }
+  .brand-name { font-size:1.35rem; font-weight:800; line-height:1.1; }
+  @media (prefers-color-scheme: dark) {
+    /* The artwork has black lettering: give it a light card so it stays readable. */
+    .logo-wrap { background:#f4f5f2; padding:4px 8px; }
+    .logo-wrap img { height:44px; }
+  }
   .top { display:flex; justify-content:space-between; align-items:baseline; gap:8px; flex-wrap:wrap; margin-bottom:8px; }
   .occupancy { font-weight:700; margin:0; font-size:1rem; }
   .seewho { display:inline-flex; align-items:center; min-height:44px; padding:0 12px; margin-left:6px;
@@ -48,7 +60,7 @@
   .navbar a { flex:1; display:flex; align-items:center; justify-content:center; min-height:52px; border-radius:10px;
               border:1.5px solid var(--line); color:var(--fg); text-decoration:none; font-weight:700; background:var(--card); }
 
-  .msg { padding:14px 14px 14px 12px; border-radius:10px; margin-bottom:14px; font-weight:700; font-size:1.05rem;
+  .msg { padding:14px 14px 14px 12px; border-radius:10px; margin-bottom:10px; font-weight:700; font-size:1.05rem;
          border-left:6px solid; }
   .msg.ok { background:var(--ok-bg); border-color:var(--ok-line); }
   .msg.ok::before { content:"✓ "; }
@@ -136,6 +148,13 @@
 </head>
 <body>
 <main class="{% block mainclass %}{% endblock %}">
+<header class="site">
+  <a class="brand" href="{{ url_for('index') }}">
+    <span class="logo-wrap"><img src="{{ url_for('static', filename='logo.png') }}" width="134" height="48"
+         alt="Canford Magna Bowmen logo"></span>
+    <span class="brand-name">{{ club }}</span>
+  </a>
+</header>
 {% with msgs = get_flashed_messages(with_categories=true) %}
   {% for cat, m in msgs %}<div class="msg {{ cat }}" role="status">{{ m }}</div>{% endfor %}
 {% endwith %}

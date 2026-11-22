@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
+<h1 class="sr-only">{{ club }}: sign in or out</h1>
 <header class="top">
-  <h1>{{ club }}</h1>
   <p class="occupancy">{% if present_count == 0 %}Range empty{% else %}{{ present_count }} {{ 'person' if present_count == 1 else 'people' }} on the range
     <a class="seewho" href="{{ url_for('on_range') }}">See who</a>{% endif %}</p>
 </header>
