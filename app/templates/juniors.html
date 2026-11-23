@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}{{ club }} — juniors{% endblock %}
+{% block content %}
+<h1>Juniors &amp; guardians</h1>
+<nav class="admin"><a href="{{ url_for('admin') }}">Today &amp; entries</a><a href="{{ url_for('admin_usage') }}">Usage by day / month</a><a href="{{ url_for('admin_juniors') }}">Juniors &amp; guardians</a></nav>
+<p class="hint">Anyone signing in whose name matches an active junior must pick one of their guardians. Names match ignoring case and extra spaces, so use the name members type when signing in. Reports use this <em>current</em> list, also for past days.</p>
+
+<form method="post" class="card">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="op" value="add_junior">
+  <h2>Add a junior</h2>
+  <label for="jname">Name</label>
+  <input type="text" id="jname" name="name" maxlength="{{ name_max }}" required autocapitalize="words" autocomplete="off" spellcheck="false">
+  <label for="jnotes">Notes (optional)</label>
+  <input type="text" id="jnotes" name="notes" maxlength="200" autocomplete="off">
+  <div class="confirmbar"><button class="btn-small" type="submit">Add junior</button></div>
+</form>
+
+{% for j in juniors %}
+<section class="card {% if not j.active %}inactive{% endif %}" id="j{{ j.id }}">
+  <div class="row jhead">
+    <h2 class="grow">{{ j.name }}{% if not j.active %} <span class="hint">(inactive)</span>{% endif %}</h2>
+    <form method="post">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="op" value="set_active">
+      <input type="hidden" name="junior_id" value="{{ j.id }}">
+      <input type="hidden" name="active" value="{{ 0 if j.active else 1 }}">
+      <button class="btn-small {% if j.active %}danger{% endif %}" type="submit">{{ 'Deactivate' if j.active else 'Reactivate' }}</button>
+    </form>
+  </div>
+  {% if j.notes %}<p class="hint">{{ j.notes }}</p>{% endif %}
+  <p class="glabel">Guardians:</p>
+  {% for g in j.guardians %}
+  <form method="post" class="row mrow">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="op" value="remove_guardian">
+    <input type="hidden" name="junior_id" value="{{ j.id }}">
+    <input type="hidden" name="guardian_key" value="{{ g.guardian_key }}">
+    <span class="grow cname">{{ g.guardian_name }}</span>
+    <button class="btn-small danger" type="submit" aria-label="Remove {{ g.guardian_name }} as guardian for {{ j.name }}">Remove</button>
+  </form>
+  {% else %}
+  <p class="warnline">⚠ No guardians yet. {{ j.name }} can still sign in but will be flagged.</p>
+  {% endfor %}
+  <form method="post" class="row addrow">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="op" value="add_guardian">
+    <input type="hidden" name="junior_id" value="{{ j.id }}">
+    <div class="grow">
+      <label for="g{{ j.id }}">Add guardian</label>
+      <input type="text" id="g{{ j.id }}" name="guardian" maxlength="{{ name_max }}" required autocapitalize="words" autocomplete="off" spellcheck="false">
+    </div>
+    <button class="btn-small" type="submit">Add</button>
+  </form>
+</section>
+{% else %}
+<p class="hint">No juniors yet.</p>
+{% endfor %}
+{% endblock %}

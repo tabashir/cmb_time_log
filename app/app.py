@@ -25,6 +25,7 @@ from flask import (Flask, Response, flash, g, redirect, render_template,
                    request, session, url_for)
 
 import members
+import supervision
 import usage
 from members import ARROWS_MAX, COMPANIONS_MAX, NAME_MAX, clean_name, parse_arrows
 
@@ -67,6 +68,19 @@ CREATE TABLE IF NOT EXISTS closures (
     ip            TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_closures_at ON closures(closed_at);
+CREATE TABLE IF NOT EXISTS juniors (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    name      TEXT NOT NULL,
+    name_key  TEXT NOT NULL UNIQUE,     -- lower-cased normalised name
+    active    INTEGER NOT NULL DEFAULT 1,
+    notes     TEXT
+);
+CREATE TABLE IF NOT EXISTS junior_guardians (
+    junior_id     INTEGER NOT NULL REFERENCES juniors(id),
+    guardian_name TEXT NOT NULL,
+    guardian_key  TEXT NOT NULL,
+    PRIMARY KEY (junior_id, guardian_key)
+);
 """
 
 
@@ -117,7 +131,9 @@ def init_db():
             # Columns added after the first release; migrate older DBs in place.
             added = [("closure_id", "INTEGER REFERENCES closures(id)"),
                      ("arrows", "INTEGER"),          # arrows carried, sign-ins only
-                     ("submitted_by", "TEXT")]       # who pressed the button (group sign-ins)
+                     ("submitted_by", "TEXT"),       # who pressed the button (group sign-ins)
+                     ("guardian", "TEXT"),           # juniors: guardian chosen at sign-in
+                     ("guardian_absent", "INTEGER")] # juniors: 1 = chosen guardian not present / none registered
             cols = {r[1] for r in conn.execute("PRAGMA table_info(entries)")}
             for col, ddl in added:
                 if col in cols:
@@ -171,14 +187,51 @@ def current_presence():
     return usage.presence(latest_per_person(), datetime.now())
 
 
+def juniors_map():
+    """Active juniors and their approved guardians: {junior_key: {"name", "guardians": {key: name}}}."""
+    out = {}
+    for r in db().execute(
+            "SELECT j.name_key, j.name, g.guardian_key, g.guardian_name FROM juniors j"
+            " LEFT JOIN junior_guardians g ON g.junior_id = j.id WHERE j.active = 1"):
+        j = out.setdefault(r["name_key"], {"name": r["name"], "guardians": {}})
+        if r["guardian_key"]:
+            j["guardians"][r["guardian_key"]] = r["guardian_name"]
+    return out
+
+
+def present_rows_with_supervision():
+    """Present-now rows as dicts, with junior/guardian/unsupervised info added."""
+    present, missing = current_presence()
+    J = juniors_map()
+    keys = {r["name_key"] for r in present}
+    unsup = supervision.unsupervised_now(keys, J)
+    rows = []
+    for r in present:
+        d = dict(r)
+        d["junior"] = r["name_key"] in J
+        d["no_guardians"] = d["junior"] and not J[r["name_key"]]["guardians"]
+        d["unsupervised"] = r["name_key"] in unsup
+        rows.append(d)
+    return rows, missing
+
+
 def usage_days(start, end):
-    """Daily usage dicts for start..end. Loads a margin either side so sessions
-    crossing midnight and long-open sign-ins pair correctly."""
+    """Daily usage dicts for start..end, each with the junior 'unsupervised' periods.
+    Loads a margin either side so sessions crossing midnight and long-open sign-ins pair correctly."""
     rows = db().execute(
         "SELECT * FROM entries WHERE event_time >= ? AND event_time < ? ORDER BY event_time, id",
         ((start - timedelta(days=2)).isoformat(), (end + timedelta(days=2)).isoformat()),
     ).fetchall()
-    return usage.usage_range(rows, start, end, datetime.now(), max_open=MAX_OPEN)
+    sessions, unmatched = usage.build_sessions(rows, datetime.now(), max_open=MAX_OPEN)
+    J = juniors_map()
+    days, d = [], start
+    while d <= end:
+        u = usage.day_usage(sessions, unmatched, d)
+        u["unsupervised"] = supervision.unsupervised_intervals(sessions, J, d)
+        u["unsup_seconds"] = int(sum((b - a).total_seconds() for _, a, b in u["unsupervised"]))
+        days.append(u)
+        d += timedelta(days=1)
+    return days
 
 
 @app.template_filter("hm")
@@ -228,12 +281,13 @@ def form_state():
     which counts as a ticked companion). Returns (state, raw_main_arrows, raw_companion_arrows)."""
     f = request.form
     name = clean_name(f.get("name"))
-    rows, raw_arrows = [], {}
+    rows, raw_arrows, raw_guardians = [], {}, {name.lower(): f.get("g_main", "")}
     for i in range(COMPANIONS_MAX * 2):
         cname = clean_name(f.get(f"c{i}_name"))
         if cname:
             rows.append({"name": cname, "arrows": f.get(f"c{i}_arrows", ""), "checked": bool(f.get(f"c{i}_on"))})
             raw_arrows.setdefault(cname.lower(), f.get(f"c{i}_arrows", ""))
+            raw_guardians.setdefault(cname.lower(), f.get(f"c{i}_guardian", ""))
     add = clean_name(f.get("add_name"))
     if add:
         rows.append({"name": add, "arrows": f.get("add_arrows", ""), "checked": True})
@@ -246,8 +300,9 @@ def form_state():
         if c["arrows"] is None:
             c["arrows"] = prev_arrows.get(c["name"].lower())
     arrows = parse_arrows(f.get("arrows"))
-    state = {"name": name, "arrows": prev["arrows"] if arrows is None else arrows, "companions": comps}
-    return state, f.get("arrows", ""), raw_arrows
+    state = {"name": name, "arrows": prev["arrows"] if arrows is None else arrows, "companions": comps,
+             "guardians": dict(prev["guardians"])}
+    return state, f.get("arrows", ""), raw_arrows, raw_guardians
 
 
 @app.get("/")
@@ -259,17 +314,33 @@ def index():
         action = None
     people = [name] + [c["name"] for c in st["companions"]] if name else []
     statuses = [(p, e) for p in people if (e := last_entry(p.lower()))]
+    present, _ = current_presence()
+    present_keys = {r["name_key"] for r in present}
+    J = juniors_map()
+    group_keys = {name.lower()} | {c["name"].lower() for c in st["companions"] if c["checked"]}
+    display = {r["name_key"]: r["name"] for r in present}
+    display.update({p.lower(): p for p in people})
+
+    def gsel(person):
+        key = person.lower()
+        if key not in J:
+            return None
+        opts, default = supervision.guardian_options(key, J, present_keys, group_keys, name.lower(),
+                                                     st["guardians"].get(key), display)
+        return {"options": opts, "default": default}
+    companions = [dict(c, gsel=gsel(c["name"])) for c in st["companions"]]
     return render_template(
         "index.html",
         club=CLUB_NAME,
         name=name,
         arrows="" if st["arrows"] is None else st["arrows"],
-        companions=st["companions"],
+        companions=companions,
+        main_gsel=gsel(name) if name else None,
         can_add=len(st["companions"]) < COMPANIONS_MAX,
         manage=request.args.get("manage") == "1",
         action=action,
         statuses=statuses,
-        present_count=len(current_presence()[0]),
+        present_count=len(present),
         server_now=fmt_iso(now_local()),
         name_max=NAME_MAX,
         arrows_max=ARROWS_MAX,
@@ -298,8 +369,10 @@ def on_range():
     """Who is on the range now (today's open sign-ins only). Behind MEMBER_PIN if set."""
     if not member_pin_ok():
         return render_template("on_range_pin.html", club=CLUB_NAME, error=None)
-    present, _ = current_presence()
-    people = [{"name": r["name"], "arrows": r["arrows"], "since": r["event_time"]} for r in present]
+    present, _ = present_rows_with_supervision()
+    people = [{"name": r["name"], "arrows": r["arrows"], "since": r["event_time"], "junior": r["junior"],
+               "guardian": r["guardian"], "unsupervised": r["unsupervised"], "no_guardians": r["no_guardians"]}
+              for r in present]
     return render_template("on_range.html", club=CLUB_NAME, people=people,
                            total_arrows=sum(p["arrows"] or 0 for p in people),
                            checked_at=now_local().strftime("%H:%M"))
@@ -307,7 +380,7 @@ def on_range():
 
 @app.post("/log")
 def log():
-    state, raw_main_arrows, raw_comp_arrows = form_state()
+    state, raw_main_arrows, raw_comp_arrows, raw_guardians = form_state()
     op = request.form.get("op", "")
     action = request.form.get("action")
 
@@ -337,17 +410,44 @@ def log():
         if bad:
             return fail(f"Enter the number of arrows (0–{ARROWS_MAX}) for: " + ", ".join(bad) + ". Nothing was saved.")
 
+    # Junior rule: allow, but warn and flag (never block a sign-in or sign-out for it).
+    J = juniors_map()
+    present_now = current_presence()[0]
+    present_keys = {r["name_key"] for r in present_now}
+    group_keys = [n.lower() for n, _ in group]
+    display = {r["name_key"]: r["name"] for r in present_now}
+    display.update({n.lower(): n for n, _ in group})
+    checks, warnings = {}, []
+    if action == "in":
+        checks = supervision.check_signin(group_keys, raw_guardians, J, present_keys, display)
+        errors = [c["error"] for c in checks.values() if c["error"]]
+        if errors:
+            return fail(" ".join(errors) + " Nothing was saved.")
+        for k, c in checks.items():
+            jname = display.get(k, J[k]["name"])
+            if c["no_guardians"]:
+                warnings.append(f"⚠ {jname} has no guardians registered. Please tell a committee member.")
+            elif c["absent"]:
+                warnings.append(f"⚠ {jname}'s guardian {c['guardian']} is not signed in.")
+            if c["guardian"]:
+                state["guardians"][k] = c["guardian"]
+    else:
+        for k in supervision.orphaned_by_signout(group_keys, present_keys, J):
+            warnings.append(f"⚠ {display.get(k, J[k]['name'])} is still on the range with no guardian present.")
+
     received = now_local()
     event = parse_event_time(request.form.get("event_time")) or received
     ip = request.headers.get("X-Forwarded-For", request.remote_addr)
     conn = db()
     with conn:   # whole group in one transaction
         for n, a in group:
+            c = checks.get(n.lower())
             conn.execute(
-                "INSERT INTO entries (name, name_key, action, event_time, received_at, ip, arrows, submitted_by)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO entries (name, name_key, action, event_time, received_at, ip, arrows, submitted_by,"
+                " guardian, guardian_absent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (n, n.lower(), action, fmt_iso(event), received.isoformat(timespec="seconds"), ip,
-                 a if action == "in" else None, name),
+                 a if action == "in" else None, name,
+                 c["guardian"] if c else None, (1 if c["absent"] else 0) if c else None),
             )
 
     when = f"{event:%H:%M}" if event.date() == received.date() else f"{event:%H:%M} on {event:%d %b %Y}"
@@ -356,6 +456,8 @@ def log():
         flash(f"Signed in: {who} at {when}", "ok")
     else:
         flash(f"Signed out: {', '.join(n for n, _ in group)} at {when}", "ok")
+    for w in warnings:
+        flash(w, "warn")
     return save_member_state(redirect(url_for("index")), state)
 
 
@@ -530,12 +632,13 @@ def closures_between(start, end):
 @admin_required
 def admin():
     rows, filters = filtered_entries()
-    present, missing = current_presence()
+    present, missing = present_rows_with_supervision()
     day = arg_date("day", date.today())
     return render_template(
         "admin.html",
         club=CLUB_NAME,
         rows=rows,
+        junior_keys=set(juniors_map()),
         filters=filters,
         present=present,
         present_arrows=sum(r["arrows"] or 0 for r in present),
@@ -571,12 +674,15 @@ def admin_usage():
 @admin_required
 def export_csv():
     rows, filters = filtered_entries()
+    junior_keys = set(juniors_map())
     return csv_response(
         ["id", "name", "action", "event_time", "received_at", "ip", "arrows", "submitted_by",
-         "source", "closure_id", "closed_by"],
+         "source", "closure_id", "closed_by", "junior", "guardian", "guardian_absent"],
         [[r["id"], r["name"], r["action"], r["event_time"], r["received_at"], r["ip"],
           "" if r["arrows"] is None else r["arrows"], r["submitted_by"] or "",
-          "closure" if r["closure_id"] else "member", r["closure_id"] or "", r["closed_by"] or ""]
+          "closure" if r["closure_id"] else "member", r["closure_id"] or "", r["closed_by"] or "",
+          "yes" if r["name_key"] in junior_keys else "", r["guardian"] or "",
+          "" if r["guardian_absent"] is None else r["guardian_absent"]]
          for r in reversed(rows)],
         f"range-log_{filters['from']}_{filters['to']}.csv",
     )
@@ -600,10 +706,13 @@ def export_daily():
     start, end = usage_range_args()
     days = usage_days(start, end)
     return csv_response(
-        ["date", "rounded_hours", "raw_minutes", "members", "periods", "flags"],
+        ["date", "rounded_hours", "raw_minutes", "members", "periods", "flags",
+         "unsupervised_junior_minutes", "unsupervised_junior_periods"],
         [[d["date"].isoformat(), d["rounded_hours"], d["raw_seconds"] // 60, d["members"],
           " ".join(f"{a:%H:%M}-{'24:00' if b.date() > d['date'] else f'{b:%H:%M}'}" for a, b in d["periods"]),
-          flags_text(d)] for d in days],
+          flags_text(d), d["unsup_seconds"] // 60,
+          "; ".join(f"{n} {a:%H:%M}-{'24:00' if b.date() > d['date'] else f'{b:%H:%M}'}" for n, a, b in d["unsupervised"])]
+         for d in days],
         f"range-usage-daily_{start}_{end}.csv",
     )
 
@@ -614,11 +723,84 @@ def export_monthly():
     start, end = usage_range_args()
     months = usage.monthly(usage_days(start, end))
     return csv_response(
-        ["month", "hours", "days_used", "members", "includes_estimated", "includes_unmatched_signout"],
+        ["month", "hours", "days_used", "members", "includes_estimated", "includes_unmatched_signout",
+         "days_with_unsupervised_juniors"],
         [[m["month"], m["hours"], m["days_used"], m["members"],
-          "yes" if m["estimated"] else "", "yes" if m["unmatched"] else ""] for m in months],
+          "yes" if m["estimated"] else "", "yes" if m["unmatched"] else "", m["unsupervised_days"]] for m in months],
         f"range-usage-monthly_{start}_{end}.csv",
     )
+
+
+# ---------- admin: juniors and guardians ----------
+
+def csrf_token():
+    if "csrf" not in session:
+        session["csrf"] = secrets.token_urlsafe(32)
+    return session["csrf"]
+
+
+def csrf_ok():
+    return hmac.compare_digest(request.form.get("csrf", "").encode(), session.get("csrf", "").encode()) \
+        and bool(session.get("csrf"))
+
+
+@app.get("/admin/juniors")
+@admin_required
+def admin_juniors():
+    juniors = [dict(r) for r in db().execute("SELECT * FROM juniors ORDER BY active DESC, name COLLATE NOCASE")]
+    gs = {}
+    for r in db().execute("SELECT * FROM junior_guardians ORDER BY guardian_name COLLATE NOCASE"):
+        gs.setdefault(r["junior_id"], []).append(r)
+    for j in juniors:
+        j["guardians"] = gs.get(j["id"], [])
+    return render_template("juniors.html", club=CLUB_NAME, juniors=juniors, csrf=csrf_token(), name_max=NAME_MAX)
+
+
+@app.post("/admin/juniors")
+@admin_required
+def admin_juniors_post():
+    if not csrf_ok():
+        return Response("Form expired or invalid (CSRF). Go back, reload the page and try again.", 400)
+    f, conn, op = request.form, db(), request.form.get("op", "")
+    jid = f.get("junior_id", "")
+    junior = conn.execute("SELECT * FROM juniors WHERE id = ?", (jid,)).fetchone() if jid.isdigit() else None
+    with conn:
+        if op == "add_junior":
+            name = clean_name(f.get("name"))
+            notes = (f.get("notes") or "").strip()[:200]
+            if not name:
+                flash("Enter the junior's name.", "error")
+            else:
+                existing = conn.execute("SELECT * FROM juniors WHERE name_key = ?", (name.lower(),)).fetchone()
+                if existing:
+                    conn.execute("UPDATE juniors SET active = 1, name = ?, notes = COALESCE(NULLIF(?, ''), notes)"
+                                 " WHERE id = ?", (name, notes, existing["id"]))
+                    flash(f"{name} is already on the list (now active).", "ok")
+                else:
+                    conn.execute("INSERT INTO juniors (name, name_key, notes) VALUES (?, ?, ?)",
+                                 (name, name.lower(), notes))
+                    flash(f"Added junior {name}. Now add their guardians.", "ok")
+        elif op == "set_active" and junior:
+            active = 1 if f.get("active") == "1" else 0
+            conn.execute("UPDATE juniors SET active = ? WHERE id = ?", (active, junior["id"]))
+            flash(f"{junior['name']} {'reactivated' if active else 'deactivated'}.", "ok")
+        elif op == "add_guardian" and junior:
+            g = clean_name(f.get("guardian"))
+            if not g:
+                flash("Enter the guardian's name.", "error")
+            elif g.lower() == junior["name_key"]:
+                flash("A junior can't be their own guardian.", "error")
+            else:
+                conn.execute("INSERT OR IGNORE INTO junior_guardians (junior_id, guardian_name, guardian_key)"
+                             " VALUES (?, ?, ?)", (junior["id"], g, g.lower()))
+                flash(f"{g} is now a guardian for {junior['name']}.", "ok")
+        elif op == "remove_guardian" and junior:
+            gk = clean_name(f.get("guardian_key")).lower()
+            conn.execute("DELETE FROM junior_guardians WHERE junior_id = ? AND guardian_key = ?", (junior["id"], gk))
+            flash(f"Guardian removed from {junior['name']}.", "ok")
+        else:
+            flash("Nothing changed.", "error")
+    return redirect(url_for("admin_juniors") + (f"#j{junior['id']}" if junior else ""))
 
 
 if __name__ == "__main__":

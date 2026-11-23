@@ -3,7 +3,7 @@
 {% block mainclass %}wide{% endblock %}
 {% block content %}
 <h1>{{ club }} — range usage</h1>
-<nav class="admin"><a href="{{ url_for('admin') }}">Today &amp; entries</a><a href="{{ url_for('admin_usage') }}">Usage by day / month</a></nav>
+<nav class="admin"><a href="{{ url_for('admin') }}">Today &amp; entries</a><a href="{{ url_for('admin_usage') }}">Usage by day / month</a><a href="{{ url_for('admin_juniors') }}">Juniors &amp; guardians</a></nav>
 
 <form class="filters" method="get">
   <div><label for="from">From</label><input type="date" id="from" name="from" value="{{ start.isoformat() }}"></div>
@@ -14,18 +14,19 @@
 </form>
 
 <p class="small">Daily usage = time at least one person was on the range (overlaps counted once), rounded to the nearest 0.5 h, half-up (1h15 → 1.5 h, 1h14 → 1.0 h).
-Monthly hours = the sum of that month's rounded daily figures, so they match the daily table exactly.
+Unsupervised junior time = periods when a junior was on the range and none of their registered guardians were (worked out from the <em>current</em> guardian list). Monthly hours = the sum of that month's rounded daily figures, so they match the daily table exactly.
 A sign-in never signed out is closed after {{ max_open_h }} h, at midnight, or at the next sign-in (whichever is first) and flagged ⚑ estimated.
 {% if start.day != 1 %}Note: the range starts mid-month, so the first month is partial.{% endif %}</p>
 
 <h2>By month <a class="button small" href="{{ url_for('export_monthly', **{'from': start.isoformat(), 'to': end.isoformat()}) }}">CSV</a></h2>
 <div class="tablewrap">
 <table>
-  <thead><tr><th>Month</th><th>Hours</th><th>Days used</th><th>Members</th><th>Flags</th></tr></thead>
+  <thead><tr><th>Month</th><th>Hours</th><th>Days used</th><th>Members</th><th>Unsupervised junior days</th><th>Flags</th></tr></thead>
   <tbody>
   {% for m in months %}
     <tr>
       <td>{{ m.month }}</td><td>{{ m.hours | hours }}</td><td>{{ m.days_used }}</td><td>{{ m.members }}</td>
+      <td>{% if m.unsupervised_days %}<span class="flag">⚠ {{ m.unsupervised_days }}</span>{% else %}0{% endif %}</td>
       <td>{% if m.estimated %}<span class="flag">⚑ includes estimated sign-outs</span> {% endif %}{% if m.unmatched %}<span class="flag">⚑ sign-out without sign-in</span>{% endif %}</td>
     </tr>
   {% endfor %}
@@ -37,7 +38,7 @@ A sign-in never signed out is closed after {{ max_open_h }} h, at midnight, or a
 <p class="small">Days with no activity are hidden here (included in the CSV).</p>
 <div class="tablewrap">
 <table>
-  <thead><tr><th>Date</th><th>Hours</th><th>Actual</th><th>Members</th><th>Occupied</th><th>Flags</th></tr></thead>
+  <thead><tr><th>Date</th><th>Hours</th><th>Actual</th><th>Members</th><th>Occupied</th><th>Unsupervised junior time</th><th>Flags</th></tr></thead>
   <tbody>
   {% for d in days %}
     <tr>
@@ -46,10 +47,11 @@ A sign-in never signed out is closed after {{ max_open_h }} h, at midnight, or a
       <td>{{ d.raw_seconds | dur }}</td>
       <td>{{ d.members }}</td>
       <td>{% for a, b in d.periods %}{{ a.strftime('%H:%M') }}–{{ '24:00' if b.date() > d.date else b.strftime('%H:%M') }}{{ ', ' if not loop.last }}{% endfor %}</td>
+      <td>{% if d.unsupervised %}<span class="flag">⚠ {{ d.unsup_seconds | dur }}: {% for n, a, b in d.unsupervised %}{{ n }} {{ a.strftime('%H:%M') }}–{{ '24:00' if b.date() > d.date else b.strftime('%H:%M') }}{{ ', ' if not loop.last }}{% endfor %}</span>{% endif %}</td>
       <td>{% if flags_text(d) %}<span class="flag">⚑ {{ flags_text(d) }}</span>{% endif %}</td>
     </tr>
   {% else %}
-    <tr><td colspan="6" class="small">No usage in this range.</td></tr>
+    <tr><td colspan="7" class="small">No usage in this range.</td></tr>
   {% endfor %}
   </tbody>
 </table>

@@ -1,4 +1,17 @@
 {% extends "base.html" %}
+{% macro guardian_select(field, person, g) %}
+  <div class="guardian">
+    {% if g.options %}
+      <label for="{{ field }}">{{ person }} is a junior. Guardian with them today:</label>
+      <select id="{{ field }}" name="{{ field }}">
+        {% if not g.default %}<option value="">Choose guardian…</option>{% endif %}
+        {% for gname, label in g.options %}<option value="{{ gname }}" {% if gname == g.default %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    {% else %}
+      <p class="warnline">⚠ {{ person }} is a junior with no guardians registered. Please tell a committee member.</p>
+    {% endif %}
+  </div>
+{% endmacro %}
 {% block content %}
 <h1 class="sr-only">{{ club }}: sign in or out</h1>
 <header class="top">
@@ -22,6 +35,7 @@
              maxlength="2" autocomplete="off" placeholder="0">
     </div>
   </div>
+  {% if main_gsel %}{{ guardian_select('g_main', name, main_gsel) }}{% endif %}
 
   {% if companions %}
   <fieldset class="comps">
@@ -39,6 +53,7 @@
                aria-label="Arrows for {{ c.name }}">
       </div>
     </div>
+    {% if c.gsel %}{{ guardian_select('c' ~ loop.index0 ~ '_guardian', c.name, c.gsel) }}{% endif %}
     {% endfor %}
     <p class="hint">Untick anyone who isn't here today.</p>
   </fieldset>

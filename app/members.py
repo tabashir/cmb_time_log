@@ -54,8 +54,25 @@ def normalise_companions(main_name, items, cap=COMPANIONS_MAX):
     return out
 
 
+GUARDIAN_CHOICES_MAX = 8
+
+
+def clean_guardian_choices(raw):
+    """{junior name/key: guardian name} -> {junior_key: guardian name}, cleaned and capped."""
+    out = {}
+    if not isinstance(raw, dict):
+        return out
+    for k, v in raw.items():
+        k, v = clean_name(k).lower(), clean_name(v)
+        if k and v:
+            out[k] = v
+        if len(out) >= GUARDIAN_CHOICES_MAX:
+            break
+    return out
+
+
 def empty_state():
-    return {"name": "", "arrows": None, "companions": []}
+    return {"name": "", "arrows": None, "companions": [], "guardians": {}}
 
 
 def load_state(raw):
@@ -74,18 +91,23 @@ def load_state(raw):
         "name": name,
         "arrows": parse_arrows(data.get("arrows")),
         "companions": normalise_companions(name, comps if isinstance(comps, list) else []),
+        "guardians": clean_guardian_choices(data.get("guardians")),
     }
 
 
 def dump_state(state):
     """Encode for the cookie (base64url JSON, no padding). Drops companions if over size."""
     st = {"name": clean_name(state.get("name")), "arrows": parse_arrows(state.get("arrows")),
-          "companions": normalise_companions(state.get("name"), state.get("companions") or [])}
+          "companions": normalise_companions(state.get("name"), state.get("companions") or []),
+          "guardians": clean_guardian_choices(state.get("guardians"))}
     while True:
         raw = base64.urlsafe_b64encode(json.dumps(st, separators=(",", ":")).encode()).decode().rstrip("=")
-        if len(raw) <= COOKIE_MAX or not st["companions"]:
+        if len(raw) <= COOKIE_MAX or not (st["companions"] or st["guardians"]):
             return raw
-        st["companions"] = st["companions"][:-1]
+        if st["guardians"]:
+            st["guardians"].pop(next(iter(st["guardians"])))
+        else:
+            st["companions"] = st["companions"][:-1]
 
 
 def member_pin_token(pin, secret):

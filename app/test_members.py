@@ -49,11 +49,17 @@ class Cookie(unittest.TestCase):
     def test_round_trip(self):
         st = {"name": "Jez", "arrows": 12,
               "companions": [{"name": "Sam", "arrows": 6, "checked": True},
-                             {"name": "Alex", "arrows": None, "checked": False}]}
+                             {"name": "Alex", "arrows": None, "checked": False}],
+              "guardians": {"sam": "Jez"}}
         self.assertEqual(load_state(dump_state(st)), st)
 
+    def test_guardian_choices_cleaned(self):
+        st = load_state(enc({"name": "Jez", "guardians": {" SAM ": " Jez ", "": "x", "kit": 5, "a": "b"}}))
+        self.assertEqual(st["guardians"], {"sam": "Jez", "a": "b"})
+        self.assertEqual(load_state(enc({"name": "Jez", "guardians": ["x"]}))["guardians"], {})
+
     def test_garbage_gives_fresh_state(self):
-        fresh = {"name": "", "arrows": None, "companions": []}
+        fresh = {"name": "", "arrows": None, "companions": [], "guardians": {}}
         for raw in [None, "", "!!!", "not-base64-json", enc([1, 2, 3]), enc("str"), enc(None),
                     base64.urlsafe_b64encode(b"\xff\xfe").decode(),
                     base64.urlsafe_b64encode(b"[" * 2000).decode()]:   # deep nesting
@@ -61,7 +67,7 @@ class Cookie(unittest.TestCase):
 
     def test_wrong_types_inside_are_cleaned(self):
         st = load_state(enc({"name": ["x"], "arrows": "500", "companions": {"a": 1}}))
-        self.assertEqual(st, {"name": "", "arrows": None, "companions": []})
+        self.assertEqual(st, {"name": "", "arrows": None, "companions": [], "guardians": {}})
         st = load_state(enc({"name": "Jez", "arrows": 3,
                              "companions": [{"name": "Jez"}, {"name": "Kim", "arrows": 4, "checked": 1}, 7]}))
         self.assertEqual(st["companions"], [{"name": "Kim", "arrows": 4, "checked": True}])

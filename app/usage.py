@@ -159,13 +159,15 @@ def monthly(days):
     for d in days:
         key = d["date"].strftime("%Y-%m")
         m = months.setdefault(key, {"month": key, "hours": 0.0, "days_used": 0,
-                                    "member_keys": set(), "estimated": False, "unmatched": False})
+                                    "member_keys": set(), "estimated": False, "unmatched": False,
+                                    "unsupervised_days": 0})
         m["hours"] += d["rounded_hours"]
         if d["raw_seconds"] > 0:
             m["days_used"] += 1
         m["member_keys"] |= d["member_keys"]
         m["estimated"] |= bool(d["estimated"])
         m["unmatched"] |= bool(d["unmatched"])
+        m["unsupervised_days"] += 1 if d.get("unsupervised") else 0
     for m in months.values():
         m["members"] = len(m["member_keys"])
     return [months[k] for k in sorted(months)]

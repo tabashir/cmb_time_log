@@ -24,7 +24,7 @@ Edit `.env` first: at least `ADMIN_PASSWORD`. Then open http://localhost:8000 (c
 
 - Logs: `docker compose logs -f`
 - Stop: `docker compose down`
-- Tests in the container: `docker compose exec rangelog python -m unittest -v test_usage test_members`
+- Tests in the container: `docker compose exec rangelog python -m unittest -v test_usage test_members test_supervision`
 - Status: `docker compose ps` shows the healthcheck result (an HTTP GET of `/` every 30 s).
 - File ownership: the container starts as root only long enough to create `/db` and chown its contents to `PUID:PGID` (default `1000:1000`). It then runs gunicorn as that user. Set `PUID`/`PGID` in `.env` to your host user (`id -u` / `id -g`) so the files in `./db` are yours.
 - Timezone: the image includes tzdata, and `TZ` (default `Europe/London`) controls what "today" and "on the range now" mean. Set it to the club's timezone.
@@ -40,7 +40,7 @@ ADMIN_PASSWORD=changeme .venv/bin/python app.py
 
 Open http://localhost:5000 (members) and http://localhost:5000/admin (user `admin`, the password you set). Data goes in `../db` (the project's `db/`) unless `DATA_DIR` is set. To try it from your phone on the same wifi, use `http://<your-pc-ip>:5000`.
 
-Run the tests (from `app/`): `.venv/bin/python -m unittest -v test_usage test_members`
+Run the tests (from `app/`): `.venv/bin/python -m unittest -v test_usage test_members test_supervision`
 
 ## Environment variables
 
@@ -72,6 +72,26 @@ Run the tests (from `app/`): `.venv/bin/python -m unittest -v test_usage test_me
 - **Close range** (a small button at the bottom of the member page, kept separate from Sign in/out): signs out everyone on the range at the time in the date/time field, and records who closed up. A confirmation page lists who will be signed out ("This will sign out: Alice, Bob") and asks for the PIN if `KEYHOLDER_PIN` is set. Nothing is written until you confirm. The closer is signed out too if they were signed in. If nobody is present, the closure is still recorded as proof the range was checked and locked. The closing time must be today and can't be in the future.
 - `/admin`: who is on the range now (with arrow counts and a total, e.g. "4 people, 36 arrows", plus "signed in by X" for companions), missing sign-outs, the usage for one chosen day (occupied periods, actual and rounded hours), and all entries with date and name filters plus CSV.
 - `/admin/usage`: usage by month and by day for a date range (defaults to this year; there are year buttons). CSV: `/admin/usage-daily.csv`, `/admin/usage-monthly.csv`, both taking `?from=YYYY-MM-DD&to=YYYY-MM-DD` or `?year=YYYY`.
+- `/admin/juniors` (**Juniors & guardians**): add, deactivate or reactivate juniors, and add or remove each junior's approved guardians. Each change is a POST protected by a session CSRF token, and the page works on a phone.
+
+## Juniors and guardians
+
+Club rule: a junior must have one of their pre-agreed guardians on the range. The app allows sign-ins and sign-outs regardless, but warns and flags anything that breaks the rule. It never blocks.
+
+- **Matching.** Anyone being signed in, whether the main user or a ticked companion, whose name matches an active junior on the admin list is treated as a junior. Names match ignoring case and extra spaces, so put names in the list the way members type them, with capitals.
+- **At sign-in** a junior's row gets a "Guardian with them today" dropdown of their approved guardians. Each option is marked *(you)*, *(with you)*, *(on range)* or *(not here)*.
+  - **Default choice:** the main user if they're an approved guardian, otherwise the junior's last choice on this phone (remembered in the cookie), otherwise the only approved guardian who is here.
+  - **No choice made:** the submission is rejected with nothing saved.
+  - **Chosen guardian absent:** if the chosen guardian is neither on the range nor in the same submission, the sign-in is still saved. The entry gets `guardian_absent=1` and the confirmation shows "⚠ Sam's guardian Jez is not signed in".
+  - **No guardians registered:** the junior can still sign in, with a flag and a warning.
+- **On the range**, a junior is supervised if *any* of their approved guardians is there, not just the one they chose. "See who" and admin's on-range list show the chosen guardian against each junior, plus "⚠ no guardian present" when none of their guardians is there.
+- **Guardian signing out:** if that leaves one of their juniors with no approved guardian on the range, the sign-out confirmation adds "⚠ Sam is still on the range with no guardian present". The sign-out still goes through. Close range is unchanged and signs everyone out.
+- **Reports:**
+  - The entries list and CSV gain `junior`, `guardian` and `guardian_absent` columns.
+  - The admin day view lists the periods when a junior was on the range with none of their guardians present. This uses the same pairing and capping rules as usage: the junior's time minus the combined time of all their guardians.
+  - The daily table and CSV show unsupervised junior time.
+  - The monthly table and CSV count the days that had any.
+- **Historical evaluation uses the current guardian list.** No snapshot is taken at sign-in, so if you change a junior's guardians, past days are re-evaluated with the new list. Deactivating a junior removes them from all junior checks, including past days. Chosen guardians and the `guardian_absent` flag are stored on each entry and don't change.
 
 ## How the figures are calculated
 
