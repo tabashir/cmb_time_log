@@ -2,8 +2,8 @@
 import unittest
 from datetime import date, datetime, timedelta
 
-from usage import (build_sessions, day_usage, merge_intervals, monthly, presence,
-                   round_half_hour, to_close, usage_range)
+from usage import (build_sessions, close_out_time, day_usage, merge_intervals, monthly, presence,
+                   round_down_30, round_half_hour, snap_15, to_close, usage_range)
 
 _id = [0]
 
@@ -207,6 +207,52 @@ class CloseRange(unittest.TestCase):
         self.assertEqual(r["rounded_hours"], 2.5)
         self.assertEqual(r["estimated"], [])
         self.assertEqual(r["unmatched"], [])
+
+
+class CloseTimeRounding(unittest.TestCase):
+    def test_round_down_30(self):
+        for t, want in [("21:00", "21:00"), ("21:01", "21:00"), ("21:29", "21:00"), ("21:30", "21:30"),
+                        ("21:59", "21:30"), ("00:14", "00:00"), ("23:59", "23:30")]:
+            self.assertEqual(round_down_30(dt(f"2026-11-22T{t}")), dt(f"2026-11-22T{want}"), t)
+
+    def test_round_down_30_drops_seconds(self):
+        self.assertEqual(round_down_30(datetime(2026, 11, 22, 21, 30, 59, 999)), dt("2026-11-22T21:30"))
+
+    def test_snap_15(self):
+        for t, want in [("21:00", "21:00"), ("21:07", "21:00"), ("21:08", "21:15"), ("21:15", "21:15"),
+                        ("21:22", "21:15"), ("21:23", "21:30"), ("21:52", "21:45"), ("21:53", "22:00"),
+                        ("00:07", "00:00")]:
+            self.assertEqual(snap_15(dt(f"2026-11-22T{t}")), dt(f"2026-11-22T{want}"), t)
+
+    def test_snap_15_never_crosses_midnight(self):
+        self.assertEqual(snap_15(dt("2026-11-22T23:53")), dt("2026-11-22T23:45"))
+        self.assertEqual(snap_15(dt("2026-11-22T23:59")), dt("2026-11-22T23:45"))
+
+    def test_close_out_time_normal(self):
+        self.assertEqual(close_out_time(dt("2026-11-22T19:00"), dt("2026-11-22T21:30")), dt("2026-11-22T21:30"))
+
+    def test_close_before_signin_goes_to_next_15_after_signin(self):
+        close = dt("2026-11-22T21:00")
+        for signin, want in [("21:10", "21:15"), ("21:14", "21:15"), ("21:15", "21:30"),   # on a mark: next one
+                             ("21:00", "21:15"),                                          # equal to close: never zero
+                             ("21:46", "22:00"), ("23:50", "00:00")]:
+            got = close_out_time(dt(f"2026-11-22T{signin}"), close)
+            want_dt = dt(f"2026-11-23T{want}") if want == "00:00" else dt(f"2026-11-22T{want}")
+            self.assertEqual(got, want_dt, signin)
+            self.assertGreater(got, dt(f"2026-11-22T{signin}"))
+
+
+class Guests(unittest.TestCase):
+    def test_guests_counted_separately_with_host(self):
+        g1 = ev("Bob", "in", "2026-11-21T10:00"); g1.update(name_key="guest:bob", guest_of="Jez")
+        g2 = ev("Bob", "out", "2026-11-21T13:00"); g2.update(name_key="guest:bob", guest_of="Jez")
+        evs = [ev("Jez", "in", "2026-11-21T10:00"), ev("Jez", "out", "2026-11-21T12:00"), g1, g2]
+        r = usage_for(evs, "2026-11-21")
+        self.assertEqual(r["members"], 1)
+        self.assertEqual(r["guests"], [("Bob", "Jez")])
+        self.assertEqual(periods(r), [("10:00", "13:00")])   # guest on after host left still occupies
+        self.assertEqual(monthly([r])[0]["guest_visits"], 1)
+        self.assertEqual(monthly([r])[0]["members"], 1)
 
 
 if __name__ == "__main__":

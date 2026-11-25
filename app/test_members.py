@@ -50,8 +50,13 @@ class Cookie(unittest.TestCase):
         st = {"name": "Jez", "arrows": 12,
               "companions": [{"name": "Sam", "arrows": 6, "checked": True},
                              {"name": "Alex", "arrows": None, "checked": False}],
-              "guardians": {"sam": "Jez"}}
+              "guardians": {"sam": "Jez"}, "range": "indoor"}
         self.assertEqual(load_state(dump_state(st)), st)
+
+    def test_range_defaults_to_outdoor(self):
+        self.assertEqual(load_state(enc({"name": "Jez"}))["range"], "outdoor")
+        self.assertEqual(load_state(enc({"name": "Jez", "range": "moon"}))["range"], "outdoor")
+        self.assertEqual(load_state(enc({"name": "Jez", "range": "indoor"}))["range"], "indoor")
 
     def test_guardian_choices_cleaned(self):
         st = load_state(enc({"name": "Jez", "guardians": {" SAM ": " Jez ", "": "x", "kit": 5, "a": "b"}}))
@@ -59,7 +64,7 @@ class Cookie(unittest.TestCase):
         self.assertEqual(load_state(enc({"name": "Jez", "guardians": ["x"]}))["guardians"], {})
 
     def test_garbage_gives_fresh_state(self):
-        fresh = {"name": "", "arrows": None, "companions": [], "guardians": {}}
+        fresh = {"name": "", "arrows": None, "companions": [], "guardians": {}, "range": "outdoor"}
         for raw in [None, "", "!!!", "not-base64-json", enc([1, 2, 3]), enc("str"), enc(None),
                     base64.urlsafe_b64encode(b"\xff\xfe").decode(),
                     base64.urlsafe_b64encode(b"[" * 2000).decode()]:   # deep nesting
@@ -67,7 +72,7 @@ class Cookie(unittest.TestCase):
 
     def test_wrong_types_inside_are_cleaned(self):
         st = load_state(enc({"name": ["x"], "arrows": "500", "companions": {"a": 1}}))
-        self.assertEqual(st, {"name": "", "arrows": None, "companions": [], "guardians": {}})
+        self.assertEqual(st, {"name": "", "arrows": None, "companions": [], "guardians": {}, "range": "outdoor"})
         st = load_state(enc({"name": "Jez", "arrows": 3,
                              "companions": [{"name": "Jez"}, {"name": "Kim", "arrows": 4, "checked": 1}, 7]}))
         self.assertEqual(st["companions"], [{"name": "Kim", "arrows": 4, "checked": True}])

@@ -9,7 +9,8 @@ Env:  ADMIN_PASSWORD  - required to use /admin (admin is disabled if unset)
       CLUB_NAME       - shown in page titles (default: Range Log)
       MAX_OPEN_HOURS  - cap for a sign-in never signed out (default: 3)
       KEYHOLDER_PIN   - if set, "Close range" requires this PIN; if unset anyone can close
-      MEMBER_PIN      - if set, the public /on-range list needs this PIN (once per phone, ~1 year)
+      MEMBER_PIN      - if set, the sign-in page, every sign-in/out/close POST and the /on-range list
+                        need this PIN (entered once per phone, remembered ~1 year)
 """
 import csv
 import hmac
@@ -27,7 +28,8 @@ from flask import (Flask, Response, flash, g, redirect, render_template,
 import members
 import supervision
 import usage
-from members import ARROWS_MAX, COMPANIONS_MAX, NAME_MAX, clean_name, parse_arrows
+from members import (ARROWS_MAX, COMPANIONS_MAX, GUESTS_MAX, NAME_MAX, RANGES, clean_name, clean_range,
+                     guest_key, is_guest_key, parse_arrows)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("DATA_DIR") or os.path.join(os.path.dirname(HERE), "db")
@@ -45,6 +47,7 @@ MEMBER_PIN = os.environ.get("MEMBER_PIN", "")
 # A closure may not be dated further ahead of the server clock than this.
 CLOSE_FUTURE_SLACK = timedelta(minutes=15)
 MAX_OPEN = timedelta(hours=float(os.environ.get("MAX_OPEN_HOURS", 3)))
+RANGE_LABELS = {"outdoor": "Outdoor", "indoor": "Indoor", "both": "Both ranges"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS entries (
@@ -129,17 +132,21 @@ def init_db():
         with conn:
             conn.executescript(SCHEMA)
             # Columns added after the first release; migrate older DBs in place.
-            added = [("closure_id", "INTEGER REFERENCES closures(id)"),
-                     ("arrows", "INTEGER"),          # arrows carried, sign-ins only
-                     ("submitted_by", "TEXT"),       # who pressed the button (group sign-ins)
-                     ("guardian", "TEXT"),           # juniors: guardian chosen at sign-in
-                     ("guardian_absent", "INTEGER")] # juniors: 1 = chosen guardian not present / none registered
-            cols = {r[1] for r in conn.execute("PRAGMA table_info(entries)")}
-            for col, ddl in added:
+            # ADD COLUMN with a DEFAULT fills existing rows, so pre-ranges data becomes 'outdoor'.
+            added = [("entries", "closure_id", "INTEGER REFERENCES closures(id)"),
+                     ("entries", "arrows", "INTEGER"),          # arrows carried, sign-ins only
+                     ("entries", "submitted_by", "TEXT"),       # who pressed the button (group sign-ins)
+                     ("entries", "guardian", "TEXT"),           # juniors: guardian chosen at sign-in
+                     ("entries", "guardian_absent", "INTEGER"), # juniors: 1 = chosen guardian not present / none registered
+                     ("entries", "range", "TEXT NOT NULL DEFAULT 'outdoor'"),    # 'outdoor' | 'indoor'
+                     ("entries", "guest_of", "TEXT"),           # guests: host member's name
+                     ("closures", "range", "TEXT NOT NULL DEFAULT 'outdoor'")]   # 'outdoor' | 'indoor' | 'both'
+            for table, col, ddl in added:
+                cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
                 if col in cols:
                     continue
                 try:
-                    conn.execute(f"ALTER TABLE entries ADD COLUMN {col} {ddl}")
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
                 except sqlite3.OperationalError as e:   # another worker got there first
                     if "duplicate column" not in str(e):
                         raise
@@ -175,6 +182,17 @@ def last_entry(name_key):
     ).fetchone()
 
 
+def insert_entry(conn, name, key, action, event, received, ip, **extra):
+    cols = {"name": name, "name_key": key, "action": action, "event_time": fmt_iso(event),
+            "received_at": received.isoformat(timespec="seconds"), "ip": ip, **extra}
+    conn.execute(f"INSERT INTO entries ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                 list(cols.values()))
+
+
+def client_ip():
+    return request.headers.get("X-Forwarded-For", request.remote_addr)
+
+
 def latest_per_person():
     return db().execute(
         "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY name_key ORDER BY event_time DESC, id DESC) AS rn"
@@ -203,11 +221,13 @@ def present_rows_with_supervision():
     """Present-now rows as dicts, with junior/guardian/unsupervised info added."""
     present, missing = current_presence()
     J = juniors_map()
-    keys = {r["name_key"] for r in present}
-    unsup = supervision.unsupervised_now(keys, J)
+    unsup = set()   # a guardian only supervises on the same range
+    for rg in RANGES:
+        unsup |= supervision.unsupervised_now({r["name_key"] for r in present if r["range"] == rg}, J)
     rows = []
     for r in present:
         d = dict(r)
+        d["guest"] = is_guest_key(r["name_key"])
         d["junior"] = r["name_key"] in J
         d["no_guardians"] = d["junior"] and not J[r["name_key"]]["guardians"]
         d["unsupervised"] = r["name_key"] in unsup
@@ -215,19 +235,27 @@ def present_rows_with_supervision():
     return rows, missing
 
 
-def usage_days(start, end):
+def usage_days(start, end, rng=None):
     """Daily usage dicts for start..end, each with the junior 'unsupervised' periods.
+    rng: 'outdoor' / 'indoor' for one range, None for both (occupied = either range in use).
     Loads a margin either side so sessions crossing midnight and long-open sign-ins pair correctly."""
     rows = db().execute(
         "SELECT * FROM entries WHERE event_time >= ? AND event_time < ? ORDER BY event_time, id",
         ((start - timedelta(days=2)).isoformat(), (end + timedelta(days=2)).isoformat()),
     ).fetchall()
-    sessions, unmatched = usage.build_sessions(rows, datetime.now(), max_open=MAX_OPEN)
+    if rng:
+        rows = [r for r in rows if r["range"] == rng]
+    now = datetime.now()
+    sessions, unmatched = usage.build_sessions(rows, now, max_open=MAX_OPEN)
+    # Supervision is worked out per range: a guardian on the other range doesn't count.
+    per_range = [usage.build_sessions([r for r in rows if r["range"] == rg], now, max_open=MAX_OPEN)[0]
+                 for rg in ([rng] if rng else RANGES)]
     J = juniors_map()
     days, d = [], start
     while d <= end:
         u = usage.day_usage(sessions, unmatched, d)
-        u["unsupervised"] = supervision.unsupervised_intervals(sessions, J, d)
+        u["unsupervised"] = sorted((t for s in per_range for t in supervision.unsupervised_intervals(s, J, d)),
+                                   key=lambda t: (t[1], t[0]))
         u["unsup_seconds"] = int(sum((b - a).total_seconds() for _, a, b in u["unsupervised"]))
         days.append(u)
         d += timedelta(days=1)
@@ -301,7 +329,7 @@ def form_state():
             c["arrows"] = prev_arrows.get(c["name"].lower())
     arrows = parse_arrows(f.get("arrows"))
     state = {"name": name, "arrows": prev["arrows"] if arrows is None else arrows, "companions": comps,
-             "guardians": dict(prev["guardians"])}
+             "guardians": dict(prev["guardians"]), "range": clean_range(f.get("range") or prev["range"])}
     return state, f.get("arrows", ""), raw_arrows, raw_guardians
 
 
@@ -315,11 +343,16 @@ def index():
     people = [name] + [c["name"] for c in st["companions"]] if name else []
     statuses = [(p, e) for p in people if (e := last_entry(p.lower()))]
     present, _ = current_presence()
-    present_keys = {r["name_key"] for r in present}
     J = juniors_map()
     group_keys = {name.lower()} | {c["name"].lower() for c in st["companions"] if c["checked"]}
+    # Juniors' guardian choice: only guardians on the range this phone has selected count as "on range".
+    present_keys = {r["name_key"] for r in present if r["range"] == st["range"]}
     display = {r["name_key"]: r["name"] for r in present}
     display.update({p.lower(): p for p in people})
+    host_keys = {p.lower() for p in people}
+    # All guests on the range; the ones this phone's group brought get a "sign out with me" tick box.
+    guests_on = [dict(r, mine=(r["guest_of"] or "").lower() in host_keys)
+                 for r in present if is_guest_key(r["name_key"])]
 
     def gsel(person):
         key = person.lower()
@@ -341,41 +374,109 @@ def index():
         action=action,
         statuses=statuses,
         present_count=len(present),
+        range_counts=[(RANGE_LABELS[rg], sum(r["range"] == rg for r in present)) for rg in RANGES],
+        ranges=[(rg, RANGE_LABELS[rg]) for rg in RANGES],
+        selected_range=st["range"],
+        guests_on=guests_on,
+        guest_rows=range(GUESTS_MAX),
         server_now=fmt_iso(now_local()),
         name_max=NAME_MAX,
         arrows_max=ARROWS_MAX,
     )
 
 
+# ---------- members' PIN ----------
+
+# endpoint -> page to return to after the PIN. Admin uses its own password, not this.
+PIN_GATED = {"index": "index", "log": "index", "close_range": "index", "on_range": "on_range"}
+
+
 def member_pin_ok():
     return members.member_pin_ok(session.get("member_pin"), MEMBER_PIN, app.secret_key)
 
 
-@app.post("/on-range")
-def on_range_pin():
+@app.before_request
+def require_member_pin():
+    """Sign-in page, sign-in/out/close POSTs and the who's-on list all need MEMBER_PIN (if set).
+    Keeps bots and passers-by from typing random names in."""
+    nxt = PIN_GATED.get(request.endpoint)
+    if nxt and not member_pin_ok():
+        return render_template("pin.html", club=CLUB_NAME, error=None, next=nxt), \
+            403 if request.method == "POST" else 200
+
+
+@app.post("/pin")
+def member_pin():
     """Check MEMBER_PIN; on success remember it in the signed session for ~a year."""
+    nxt = request.form.get("next")
+    if nxt not in PIN_GATED.values():
+        nxt = "index"
     if not MEMBER_PIN:
-        return redirect(url_for("on_range"))
+        return redirect(url_for(nxt))
     if hmac.compare_digest(request.form.get("pin", "").strip().encode(), MEMBER_PIN.encode()):
         session.permanent = True
         session["member_pin"] = members.member_pin_token(MEMBER_PIN, app.secret_key)
-        return redirect(url_for("on_range"))
+        return redirect(url_for(nxt))
     time.sleep(1)   # cheap brake on guessing
-    return render_template("on_range_pin.html", club=CLUB_NAME, error="Wrong PIN. Ask a committee member."), 403
+    return render_template("pin.html", club=CLUB_NAME, next=nxt, error="Wrong PIN. Ask a committee member."), 403
 
 
 @app.get("/on-range")
 def on_range():
-    """Who is on the range now (today's open sign-ins only). Behind MEMBER_PIN if set."""
-    if not member_pin_ok():
-        return render_template("on_range_pin.html", club=CLUB_NAME, error=None)
+    """Who is on the range now (today's open sign-ins only), grouped by range."""
     present, _ = present_rows_with_supervision()
-    people = [{"name": r["name"], "arrows": r["arrows"], "since": r["event_time"], "junior": r["junior"],
-               "guardian": r["guardian"], "unsupervised": r["unsupervised"], "no_guardians": r["no_guardians"]}
-              for r in present]
-    return render_template("on_range.html", club=CLUB_NAME, people=people,
-                           total_arrows=sum(p["arrows"] or 0 for p in people),
+    groups = []
+    for rg in RANGES:
+        people = [{"name": r["name"], "arrows": r["arrows"], "since": r["event_time"], "junior": r["junior"],
+                   "guardian": r["guardian"], "unsupervised": r["unsupervised"], "no_guardians": r["no_guardians"],
+                   "host": r["guest_of"] if r["guest"] else None}
+                  for r in present if r["range"] == rg]
+        groups.append({"label": RANGE_LABELS[rg], "people": people,
+                       "arrows": sum(p["arrows"] or 0 for p in people)})
+    return render_template("on_range.html", club=CLUB_NAME, groups=groups, total=len(present),
                            checked_at=now_local().strftime("%H:%M"))
+
+
+def form_guests(group_keys):
+    """Guest rows from the sign-in form. Returns ([(guest name, arrows or None)], error or None)."""
+    guests, seen = [], set(group_keys)
+    for i in range(GUESTS_MAX):
+        gname = clean_name(request.form.get(f"guest{i}_name"))
+        if not gname:
+            continue
+        if gname.lower() in seen:
+            return [], f"{gname} is already listed. Nothing was saved."
+        seen.add(gname.lower())
+        guests.append((gname, parse_arrows(request.form.get(f"guest{i}_arrows", ""))))
+    return guests, None
+
+
+def sign_out_guest(state, gkey):
+    """Sign one guest out on their own. Allowed for the host's group or any member on the range
+    (e.g. the guest stayed on after the host left). The guest stays attributed to the original host;
+    submitted_by records who signed them out."""
+    name = state["name"]
+    present = {p["name_key"]: p for p in current_presence()[0]}
+    host_keys = {name.lower()} | {c["name"].lower() for c in state["companions"]}
+    r = present.get(gkey)
+    if not name:
+        flash("Enter your name to sign a guest out.", "error")
+        return save_member_state(redirect(url_for("index")), state)
+    if not r or not is_guest_key(gkey):
+        flash("That guest isn't on the range.", "error")
+        return save_member_state(redirect(url_for("index")), state)
+    if (r["guest_of"] or "").lower() not in host_keys and name.lower() not in present:
+        flash("Only their host or a member on the range can sign a guest out.", "error")
+        return save_member_state(redirect(url_for("index")), state)
+    received = now_local()
+    event = max(parse_event_time(request.form.get("event_time")) or received,
+                datetime.fromisoformat(r["event_time"]))
+    conn = db()
+    with conn:
+        insert_entry(conn, r["name"], gkey, "out", event, received, client_ip(), submitted_by=name,
+                     range=r["range"], guest_of=r["guest_of"])
+    flash(f"Signed out guest {r['name']} at {event:%H:%M}", "ok")
+    return save_member_state(redirect(url_for("index")), state)
 
 
 @app.post("/log")
@@ -390,6 +491,8 @@ def log():
         if idx.isdigit() and int(idx) < len(state["companions"]):
             state["companions"].pop(int(idx))
         return save_member_state(redirect(url_for("index", manage=1)), state)
+    if op.startswith("guest_out:"):
+        return sign_out_guest(state, op.split(":", 1)[1])
     if op == "add" or action not in ("in", "out"):
         return save_member_state(redirect(url_for("index", manage=1 if op == "add" and clean_name(request.form.get("add_name")) else None)), state)
 
@@ -400,26 +503,32 @@ def log():
     name = state["name"]
     if not name:
         return fail("Please enter your name.")
+    rng = state["range"]
     # Arrows are validated from what was actually posted (not the remembered fallback).
     group = [(name, parse_arrows(raw_main_arrows))] + [
         (c["name"], parse_arrows(raw_comp_arrows.get(c["name"].lower(), "")))
         for c in state["companions"] if c["checked"]]
+    group_keys = [n.lower() for n, _ in group]
 
+    guests = []
     if action == "in":
-        bad = [n for n, a in group if a is None]
+        guests, err = form_guests(group_keys)
+        if err:
+            return fail(err)
+        bad = [n for n, a in group + guests if a is None]
         if bad:
             return fail(f"Enter the number of arrows (0–{ARROWS_MAX}) for: " + ", ".join(bad) + ". Nothing was saved.")
 
     # Junior rule: allow, but warn and flag (never block a sign-in or sign-out for it).
     J = juniors_map()
     present_now = current_presence()[0]
-    present_keys = {r["name_key"] for r in present_now}
-    group_keys = [n.lower() for n, _ in group]
+    present_map = {r["name_key"]: r for r in present_now}
     display = {r["name_key"]: r["name"] for r in present_now}
     display.update({n.lower(): n for n, _ in group})
     checks, warnings = {}, []
     if action == "in":
-        checks = supervision.check_signin(group_keys, raw_guardians, J, present_keys, display)
+        here = {r["name_key"] for r in present_now if r["range"] == rng}
+        checks = supervision.check_signin(group_keys, raw_guardians, J, here, display)
         errors = [c["error"] for c in checks.values() if c["error"]]
         if errors:
             return fail(" ".join(errors) + " Nothing was saved.")
@@ -432,30 +541,53 @@ def log():
             if c["guardian"]:
                 state["guardians"][k] = c["guardian"]
     else:
-        for k in supervision.orphaned_by_signout(group_keys, present_keys, J):
-            warnings.append(f"⚠ {display.get(k, J[k]['name'])} is still on the range with no guardian present.")
+        for rg in RANGES:
+            here = {r["name_key"] for r in present_now if r["range"] == rg}
+            for k in supervision.orphaned_by_signout(set(group_keys) & here, here, J):
+                warnings.append(f"⚠ {display.get(k, J[k]['name'])} is still on the range with no guardian present.")
 
     received = now_local()
     event = parse_event_time(request.form.get("event_time")) or received
-    ip = request.headers.get("X-Forwarded-For", request.remote_addr)
+    ip = client_ip()
+    # Signing out: guests ticked "sign out with me" (ticked by default for the group's own guests) leave too.
+    # Unticked guests stay on, still attributed to their host.
+    ticked = set(request.form.getlist("guest_leave"))
+    leaving_guests = [] if action == "in" else [
+        r for r in present_now if is_guest_key(r["name_key"]) and r["name_key"] in ticked]
     conn = db()
     with conn:   # whole group in one transaction
+        if action == "in":
+            # Moving to the other range: close the session there first so it isn't left open.
+            for key in group_keys + [guest_key(n) for n, _ in guests]:
+                p = present_map.get(key)
+                if p and p["range"] != rng and datetime.fromisoformat(p["event_time"]) <= event:
+                    insert_entry(conn, p["name"], key, "out", event, received, ip, submitted_by=name,
+                                 range=p["range"], guest_of=p["guest_of"])
         for n, a in group:
             c = checks.get(n.lower())
-            conn.execute(
-                "INSERT INTO entries (name, name_key, action, event_time, received_at, ip, arrows, submitted_by,"
-                " guardian, guardian_absent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (n, n.lower(), action, fmt_iso(event), received.isoformat(timespec="seconds"), ip,
-                 a if action == "in" else None, name,
-                 c["guardian"] if c else None, (1 if c["absent"] else 0) if c else None),
-            )
+            p = present_map.get(n.lower())
+            insert_entry(conn, n, n.lower(), action, event, received, ip,
+                         arrows=a if action == "in" else None, submitted_by=name,
+                         guardian=c["guardian"] if c else None,
+                         guardian_absent=(1 if c["absent"] else 0) if c else None,
+                         range=rng if action == "in" or not p else p["range"])
+        for n, a in guests:
+            insert_entry(conn, n, guest_key(n), "in", event, received, ip, arrows=a, submitted_by=name,
+                         range=rng, guest_of=name)
+        for r in leaving_guests:
+            insert_entry(conn, r["name"], r["name_key"], "out", max(event, datetime.fromisoformat(r["event_time"])),
+                         received, ip, submitted_by=name, range=r["range"], guest_of=r["guest_of"])
 
     when = f"{event:%H:%M}" if event.date() == received.date() else f"{event:%H:%M} on {event:%d %b %Y}"
     if action == "in":
         who = ", ".join(f"{n} ({a} arrow{'' if a == 1 else 's'})" for n, a in group)
-        flash(f"Signed in: {who} at {when}", "ok")
+        if guests:
+            who += "; guests: " + ", ".join(f"{n} ({a} arrow{'' if a == 1 else 's'})" for n, a in guests)
+        flash(f"Signed in ({RANGE_LABELS[rng].lower()}): {who} at {when}", "ok")
     else:
         flash(f"Signed out: {', '.join(n for n, _ in group)} at {when}", "ok")
+        if leaving_guests:
+            flash("Guests signed out with you: " + ", ".join(r["name"] for r in leaving_guests), "ok")
     for w in warnings:
         flash(w, "warn")
     return save_member_state(redirect(url_for("index")), state)
@@ -471,18 +603,26 @@ def forget():
 
 # ---------- close range ----------
 
+CLOSE_SCOPES = RANGES + ("both",)
+
+
 def close_form():
-    """Validate the close-range form. Returns (name, close_time, error)."""
+    """Validate the close-range form. Returns (name, close_time, override, error).
+    No explicit time: now rounded down to the half hour. Explicit HH:MM: snapped to 15 min."""
     name = clean_name(request.form.get("name"))
-    close_time = parse_event_time(request.form.get("event_time")) or now_local()
     now = now_local()
+    override = (request.form.get("close_at") or "").strip()[:5]
+    close_time = usage.round_down_30(now)
+    if override:
+        try:
+            close_time = usage.snap_15(datetime.combine(now.date(), datetime.strptime(override, "%H:%M").time()))
+        except ValueError:
+            return name, close_time, override, "Enter the closing time as HH:MM."
     if not name:
-        return name, close_time, "Enter your name to close the range."
-    if close_time.date() != now.date():
-        return name, close_time, "Closing time must be today. Fix earlier days in admin."
+        return name, close_time, override, "Enter your name to close the range."
     if close_time - now > CLOSE_FUTURE_SLACK:
-        return name, close_time, "Closing time can't be in the future."
-    return name, close_time, None
+        return name, close_time, override, "Closing time can't be in the future."
+    return name, close_time, override, None
 
 
 def todays_latest(day):
@@ -492,41 +632,49 @@ def todays_latest(day):
 
 @app.post("/close")
 def close_range():
-    name, close_time, error = close_form()
-    if error:
+    name, close_time, override, error = close_form()
+    if error and not name:
         flash(error, "error")
         return redirect(url_for("index"))
-    targets = usage.to_close(todays_latest(close_time.date()), close_time)
+    now = now_local()
+    # Everyone on the range now; nobody is signed out before their own sign-in.
+    present = usage.to_close(todays_latest(now.date()), now)
+    scope = request.form.get("scope")
+    if scope not in CLOSE_SCOPES:   # default: the range the closer is on, else the one they selected
+        mine = next((r for r in present if r["name_key"] == name.lower()), None)
+        scope = mine["range"] if mine else clean_range(request.form.get("range"))
+    targets = [dict(r, out_time=usage.close_out_time(datetime.fromisoformat(r["event_time"]), close_time))
+               for r in present if scope == "both" or r["range"] == scope]
+    page = dict(club=CLUB_NAME, name=name, close_time=close_time, override=override, scope=scope,
+                targets=targets, need_pin=bool(KEYHOLDER_PIN), error=error, default_time=not override,
+                scopes=[(s, RANGE_LABELS[s], sum(1 for r in present if s == "both" or r["range"] == s))
+                        for s in CLOSE_SCOPES])
 
-    if request.form.get("confirm") != "1":
-        # Step 1: show who will be signed out. Nothing is written.
-        return render_template("close.html", club=CLUB_NAME, name=name, close_time=close_time,
-                               targets=targets, need_pin=bool(KEYHOLDER_PIN), error=None)
+    if error or request.form.get("confirm") != "1":
+        # Step 1 (and "Update list"): show who will be signed out. Nothing is written.
+        return render_template("close.html", **page), 400 if error else 200
 
     if KEYHOLDER_PIN and not hmac.compare_digest(request.form.get("pin", "").encode(), KEYHOLDER_PIN.encode()):
-        return render_template("close.html", club=CLUB_NAME, name=name, close_time=close_time,
-                               targets=targets, need_pin=True, error="Wrong PIN."), 403
+        return render_template("close.html", **dict(page, need_pin=True, error="Wrong PIN.")), 403
 
-    received = now_local().isoformat(timespec="seconds")
-    ip = request.headers.get("X-Forwarded-For", request.remote_addr)
+    received = now_local()
+    ip = client_ip()
     conn = db()
     with conn:   # one transaction
         cur = conn.execute(
-            "INSERT INTO closures (closed_at, received_at, closed_by, closed_by_key, signed_out, ip)"
-            " VALUES (?, ?, ?, ?, ?, ?)",
-            (fmt_iso(close_time), received, name, name.lower(), len(targets), ip),
+            "INSERT INTO closures (closed_at, received_at, closed_by, closed_by_key, signed_out, ip, range)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (fmt_iso(close_time), received.isoformat(timespec="seconds"), name, name.lower(), len(targets), ip, scope),
         )
         for t in targets:
-            conn.execute(
-                "INSERT INTO entries (name, name_key, action, event_time, received_at, ip, closure_id)"
-                " VALUES (?, ?, 'out', ?, ?, ?, ?)",
-                (t["name"], t["name_key"], fmt_iso(close_time), received, ip, cur.lastrowid),
-            )
+            insert_entry(conn, t["name"], t["name_key"], "out", t["out_time"], received, ip,
+                         closure_id=cur.lastrowid, range=t["range"], guest_of=t["guest_of"])
+    what = "Both ranges" if scope == "both" else f"{RANGE_LABELS[scope]} range"
     if targets:
-        flash(f"Range closed by {name} at {close_time:%H:%M}. Signed out: "
+        flash(f"{what} closed by {name} at {close_time:%H:%M}. Signed out: "
               + ", ".join(t["name"] for t in targets), "ok")
     else:
-        flash(f"Range closed by {name} at {close_time:%H:%M} — nobody was signed in", "ok")
+        flash(f"{what} closed by {name} at {close_time:%H:%M} — nobody was signed in", "ok")
     st = load_member_state()
     st["name"] = name
     return save_member_state(redirect(url_for("index")), st)
@@ -599,6 +747,12 @@ def usage_range_args():
     return start, end
 
 
+def usage_range_filter():
+    """?range=outdoor|indoor for one range; anything else = both."""
+    rng = request.args.get("range")
+    return rng if rng in RANGES else None
+
+
 def csv_response(header, rows, fname):
     buf = io.StringIO()
     w = csv.writer(buf)
@@ -656,13 +810,17 @@ def admin():
 @admin_required
 def admin_usage():
     start, end = usage_range_args()
-    days = usage_days(start, end)
+    rng = usage_range_filter()
+    days = usage_days(start, end, rng)
     return render_template(
         "usage.html",
         club=CLUB_NAME,
         start=start,
         end=end,
-        days=[d for d in reversed(days) if d["members"] or d["unmatched"]],
+        rng=rng,
+        ranges=[(rg, RANGE_LABELS[rg]) for rg in RANGES],
+        range_label=RANGE_LABELS[rng] if rng else "Both ranges",
+        days=[d for d in reversed(days) if d["members"] or d["guests"] or d["unmatched"]],
         months=list(reversed(usage.monthly(days))),
         max_open_h=f"{MAX_OPEN.total_seconds() / 3600:g}",
         flags_text=flags_text,
@@ -677,12 +835,12 @@ def export_csv():
     junior_keys = set(juniors_map())
     return csv_response(
         ["id", "name", "action", "event_time", "received_at", "ip", "arrows", "submitted_by",
-         "source", "closure_id", "closed_by", "junior", "guardian", "guardian_absent"],
+         "source", "closure_id", "closed_by", "junior", "guardian", "guardian_absent", "range", "guest_of"],
         [[r["id"], r["name"], r["action"], r["event_time"], r["received_at"], r["ip"],
           "" if r["arrows"] is None else r["arrows"], r["submitted_by"] or "",
           "closure" if r["closure_id"] else "member", r["closure_id"] or "", r["closed_by"] or "",
           "yes" if r["name_key"] in junior_keys else "", r["guardian"] or "",
-          "" if r["guardian_absent"] is None else r["guardian_absent"]]
+          "" if r["guardian_absent"] is None else r["guardian_absent"], r["range"], r["guest_of"] or ""]
          for r in reversed(rows)],
         f"range-log_{filters['from']}_{filters['to']}.csv",
     )
@@ -694,8 +852,9 @@ def export_closures():
     _, filters = filtered_entries()
     rows = closures_between(filters["from"], filters["to"])
     return csv_response(
-        ["id", "closed_at", "received_at", "closed_by", "signed_out", "ip"],
-        [[r["id"], r["closed_at"], r["received_at"], r["closed_by"], r["signed_out"], r["ip"]] for r in reversed(rows)],
+        ["id", "closed_at", "received_at", "closed_by", "signed_out", "range", "ip"],
+        [[r["id"], r["closed_at"], r["received_at"], r["closed_by"], r["signed_out"], r["range"], r["ip"]]
+         for r in reversed(rows)],
         f"range-closures_{filters['from']}_{filters['to']}.csv",
     )
 
@@ -704,16 +863,18 @@ def export_closures():
 @admin_required
 def export_daily():
     start, end = usage_range_args()
-    days = usage_days(start, end)
+    rng = usage_range_filter()
+    days = usage_days(start, end, rng)
     return csv_response(
-        ["date", "rounded_hours", "raw_minutes", "members", "periods", "flags",
-         "unsupervised_junior_minutes", "unsupervised_junior_periods"],
-        [[d["date"].isoformat(), d["rounded_hours"], d["raw_seconds"] // 60, d["members"],
+        ["date", "range", "rounded_hours", "raw_minutes", "members", "guests", "guests_with_host", "periods",
+         "flags", "unsupervised_junior_minutes", "unsupervised_junior_periods"],
+        [[d["date"].isoformat(), rng or "both", d["rounded_hours"], d["raw_seconds"] // 60, d["members"],
+          len(d["guests"]), "; ".join(f"{gname} (guest of {host})" for gname, host in d["guests"]),
           " ".join(f"{a:%H:%M}-{'24:00' if b.date() > d['date'] else f'{b:%H:%M}'}" for a, b in d["periods"]),
           flags_text(d), d["unsup_seconds"] // 60,
           "; ".join(f"{n} {a:%H:%M}-{'24:00' if b.date() > d['date'] else f'{b:%H:%M}'}" for n, a, b in d["unsupervised"])]
          for d in days],
-        f"range-usage-daily_{start}_{end}.csv",
+        f"range-usage-daily_{rng or 'both'}_{start}_{end}.csv",
     )
 
 
@@ -721,13 +882,14 @@ def export_daily():
 @admin_required
 def export_monthly():
     start, end = usage_range_args()
-    months = usage.monthly(usage_days(start, end))
+    rng = usage_range_filter()
+    months = usage.monthly(usage_days(start, end, rng))
     return csv_response(
-        ["month", "hours", "days_used", "members", "includes_estimated", "includes_unmatched_signout",
-         "days_with_unsupervised_juniors"],
-        [[m["month"], m["hours"], m["days_used"], m["members"],
+        ["month", "range", "hours", "days_used", "members", "guest_visits", "includes_estimated",
+         "includes_unmatched_signout", "days_with_unsupervised_juniors"],
+        [[m["month"], rng or "both", m["hours"], m["days_used"], m["members"], m["guest_visits"],
           "yes" if m["estimated"] else "", "yes" if m["unmatched"] else "", m["unsupervised_days"]] for m in months],
-        f"range-usage-monthly_{start}_{end}.csv",
+        f"range-usage-monthly_{rng or 'both'}_{start}_{end}.csv",
     )
 
 

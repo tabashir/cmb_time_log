@@ -137,6 +137,18 @@
   .warnline, .warntext { color:var(--warn-fg); font-weight:700; }
   .warnline { margin:6px 0; font-size:.95rem; }
   .people li { flex-wrap:wrap; }
+  fieldset.seg { border:0; padding:0; margin:12px 0 0; display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  fieldset.seg legend { font-weight:600; padding:0; margin-bottom:6px; }
+  .segopt { margin:0; }
+  .segopt input { position:absolute; opacity:0; }
+  .segopt span { display:flex; align-items:center; justify-content:center; min-height:52px; border-radius:10px;
+                 border:1.5px solid var(--line); background:var(--card); font-weight:700; cursor:pointer; }
+  .segopt input:checked + span { background:var(--fg); color:var(--bg); border-color:var(--fg); }
+  .segopt input:focus-visible + span { outline:3px solid var(--focus); outline-offset:2px; }
+  details.guests { margin-top:14px; }
+  .comp small { font-weight:400; color:var(--muted); }
+  fieldset.scopes { border:0; padding:0; margin:12px 0 0; display:grid; gap:8px; }
+  fieldset.scopes legend { font-weight:600; padding:0; margin-bottom:6px; }
   .pjunior { flex-basis:100%; font-size:.95rem; color:var(--muted); }
   .card { background:var(--card); border:1.5px solid var(--line); border-radius:12px; padding:4px 14px 14px; margin-top:16px; }
   .card.inactive { opacity:.65; }

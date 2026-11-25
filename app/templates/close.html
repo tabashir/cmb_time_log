@@ -4,23 +4,38 @@
 <h1>Close the range?</h1>
 {% if error %}<div class="msg error" role="alert">{{ error }}</div>{% endif %}
 
-<p>Closing at <strong>{{ close_time.strftime('%H:%M') }}</strong> by <strong>{{ name }}</strong>.</p>
-{% if targets %}
-  <p>This will sign out <strong>{{ targets | length }}</strong>: <strong>{{ targets | map(attribute='name') | join(', ') }}</strong>.</p>
-{% else %}
-  <p>Nobody is signed in. The closure will still be recorded to show the range was checked and locked.</p>
-{% endif %}
-
 <form method="post" action="{{ url_for('close_range') }}">
   <input type="hidden" name="name" value="{{ name }}">
-  <input type="hidden" name="event_time" value="{{ close_time.strftime('%Y-%m-%dT%H:%M') }}">
-  <input type="hidden" name="confirm" value="1">
+  <p>Closing by <strong>{{ name }}</strong> at <strong>{{ close_time.strftime('%H:%M') }}</strong>
+    <span class="hint">({{ 'now, rounded down to the half hour' if default_time else 'your time, rounded to the nearest 15 min' }})</span></p>
+
+  <fieldset class="scopes">
+    <legend>Which range?</legend>
+    {% for s, label, n in scopes %}
+    <label class="check"><input type="radio" name="scope" value="{{ s }}" {% if s == scope %}checked{% endif %}>
+      <span>{{ label }} <small>({{ n }} on)</small></span></label>
+    {% endfor %}
+  </fieldset>
+
+  <label for="close_at">Different closing time? <span class="hint">(optional, rounded to the nearest 15 min)</span></label>
+  <input type="time" id="close_at" name="close_at" value="{{ override }}">
+  <button class="btn-close" type="submit" name="confirm" value="0" formnovalidate>Update list</button>
+
+  {% if targets %}
+    <p>This will sign out <strong>{{ targets | length }}</strong>:</p>
+    <ul class="status">
+    {% for t in targets %}<li><strong>{{ t.name }}</strong>{% if t.guest_of %} (guest of {{ t.guest_of }}){% endif %}, {{ t.range }}{% if t.out_time != close_time %}: out at {{ t.out_time.strftime('%H:%M') }} (signed in {{ t.event_time | hm }}, after the closing time){% endif %}</li>{% endfor %}
+    </ul>
+  {% else %}
+    <p>Nobody is signed in{% if scope != 'both' %} on the {{ scope }} range{% endif %}. The closure will still be recorded to show the range was checked and locked.</p>
+  {% endif %}
+
   {% if need_pin %}
     <label for="pin">Keyholder PIN</label>
-    <input type="text" id="pin" name="pin" inputmode="numeric" pattern="[0-9]*" autocomplete="off" required autofocus>
+    <input type="text" id="pin" name="pin" inputmode="numeric" pattern="[0-9]*" autocomplete="off" required>
   {% endif %}
   <div class="confirmbar">
-    <button class="btn-close go" type="submit">Confirm: close range</button>
+    <button class="btn-close go" type="submit" name="confirm" value="1">Confirm: close range</button>
     <a class="btn-cancel" href="{{ url_for('index') }}">Cancel</a>
   </div>
 </form>

@@ -24,7 +24,7 @@ Edit `.env` first: at least `ADMIN_PASSWORD`. Then open http://localhost:8000 (c
 
 - Logs: `docker compose logs -f`
 - Stop: `docker compose down`
-- Tests in the container: `docker compose exec rangelog python -m unittest -v test_usage test_members test_supervision`
+- Tests in the container: `docker compose exec rangelog python -m unittest -v test_usage test_members test_supervision test_app`
 - Status: `docker compose ps` shows the healthcheck result (an HTTP GET of `/` every 30 s).
 - File ownership: the container starts as root only long enough to create `/db` and chown its contents to `PUID:PGID` (default `1000:1000`). It then runs gunicorn as that user. Set `PUID`/`PGID` in `.env` to your host user (`id -u` / `id -g`) so the files in `./db` are yours.
 - Timezone: the image includes tzdata, and `TZ` (default `Europe/London`) controls what "today" and "on the range now" mean. Set it to the club's timezone.
@@ -40,7 +40,7 @@ ADMIN_PASSWORD=changeme .venv/bin/python app.py
 
 Open http://localhost:5000 (members) and http://localhost:5000/admin (user `admin`, the password you set). Data goes in `../db` (the project's `db/`) unless `DATA_DIR` is set. To try it from your phone on the same wifi, use `http://<your-pc-ip>:5000`.
 
-Run the tests (from `app/`): `.venv/bin/python -m unittest -v test_usage test_members test_supervision`
+Run the tests (from `app/`): `.venv/bin/python -m unittest -v test_usage test_members test_supervision test_app`
 
 ## Environment variables
 
@@ -53,7 +53,7 @@ Run the tests (from `app/`): `.venv/bin/python -m unittest -v test_usage test_me
 | `SECRET_KEY` | generated | Signs the flash-message cookie. If unset, a random key is generated and saved as `$DATA_DIR/secret_key`. |
 | `CLUB_NAME` | `Range Log` | Page heading. |
 | `KEYHOLDER_PIN` | unset | If set, **Close range** requires this PIN. If unset, any member can close the range. |
-| `MEMBER_PIN` | unset | If set, the "who's on the range" list (`/on-range`) asks for this PIN once per phone. A signed cookie then keeps it unlocked for about a year, and changing the PIN locks every phone out again. If unset, the list is open to anyone with the link. The headcount on the main page never needs a PIN. |
+| `MEMBER_PIN` | unset | If set, the sign-in page, every sign-in/out/close POST and the "who's on the range" list (`/on-range`) ask for this PIN once per phone. A signed cookie then keeps it unlocked for about a year, and changing the PIN locks every phone out again. Admin keeps its own password. If unset, everything member-facing is open to anyone with the link. |
 | `MAX_OPEN_HOURS` | `3` | How long a sign-in that was never signed out is assumed to last for usage figures. |
 | `TZ` | system | The server's timezone. "Today", "who's on now" and the default date are worked out in server-local time, so set this to the club's timezone (e.g. `TZ=Europe/London`). |
 | `PORT` | `5000` | Dev server port only (`python app.py`). |
@@ -69,7 +69,9 @@ Run the tests (from `app/`): `.venv/bin/python -m unittest -v test_usage test_me
 - **See who** (next to the headcount, shown only when someone is on the range) opens `/on-range`. It is a read-only list of who is on the range now, with arrows and sign-in time and a total ("3 people, 22 arrows"). It uses the same rule as admin's present-now list, shows nothing else (no missing sign-outs, no admin data), and refreshes every 60 s. It is behind `MEMBER_PIN` if that is set.
 - **Add or remove people** is a fold-out panel under the buttons. **Remove** there forgets someone on this phone only. To leave someone out for one visit, untick them in the main list instead.
 - At the very bottom are small **Admin · Usage reports** links for the committee. They still need the admin password.
-- **Close range** (a small button at the bottom of the member page, kept separate from Sign in/out): signs out everyone on the range at the time in the date/time field, and records who closed up. A confirmation page lists who will be signed out ("This will sign out: Alice, Bob") and asks for the PIN if `KEYHOLDER_PIN` is set. Nothing is written until you confirm. The closer is signed out too if they were signed in. If nobody is present, the closure is still recorded as proof the range was checked and locked. The closing time must be today and can't be in the future.
+- **Indoor / outdoor**: members pick the range when signing in (remembered on the phone; companions and guests share it). Signing in on the other range while still signed in on the first signs you out of the first at that time. "See who" lists each range separately. Data from before ranges existed is treated as outdoor.
+- **Guests**: open "Bringing a guest?" and type up to 3 guest names with arrows. They're signed in with you, on your range, recorded with you as host. When you sign out, your guests on the range are listed with a "sign out with me" box, ticked by default; untick a guest who is staying on. A guest left on stays attributed to you and can be signed out later by their host's group or any member on the range (recorded as who signed them out), or by Close range. Guests count towards occupied time in reports but are listed separately ("Guests (host)") rather than as members.
+- **Close range** (a small button at the bottom of the member page, kept separate from Sign in/out): signs out everyone on the chosen range (default: the one the closer is on; or both), and records who closed up. Closing time defaults to now rounded **down** to the half hour; the closer can enter a different time, which is snapped to the nearest 15 min and can't be in the future. Anyone who signed in at or after the closing time is signed out at the next 15-min mark after their sign-in (never a zero-length visit). A confirmation page lists who will be signed out and asks for the PIN if `KEYHOLDER_PIN` is set. Nothing is written until you confirm. If nobody is present, the closure is still recorded as proof the range was checked and locked.
 - `/admin`: who is on the range now (with arrow counts and a total, e.g. "4 people, 36 arrows", plus "signed in by X" for companions), missing sign-outs, the usage for one chosen day (occupied periods, actual and rounded hours), and all entries with date and name filters plus CSV.
 - `/admin/usage`: usage by month and by day for a date range (defaults to this year; there are year buttons). CSV: `/admin/usage-daily.csv`, `/admin/usage-monthly.csv`, both taking `?from=YYYY-MM-DD&to=YYYY-MM-DD` or `?year=YYYY`.
 - `/admin/juniors` (**Juniors & guardians**): add, deactivate or reactivate juniors, and add or remove each junior's approved guardians. Each change is a POST protected by a session CSRF token, and the page works on a phone.

@@ -15,7 +15,7 @@
 {% block content %}
 <h1 class="sr-only">{{ club }}: sign in or out</h1>
 <header class="top">
-  <p class="occupancy">{% if present_count == 0 %}Range empty{% else %}{{ present_count }} {{ 'person' if present_count == 1 else 'people' }} on the range
+  <p class="occupancy">{% if present_count == 0 %}Both ranges empty{% else %}{% for label, n in range_counts %}{{ label }} {{ n }}{{ ' · ' if not loop.last }}{% endfor %}
     <a class="seewho" href="{{ url_for('on_range') }}">See who</a>{% endif %}</p>
 </header>
 
@@ -35,6 +35,12 @@
              maxlength="2" autocomplete="off" placeholder="0">
     </div>
   </div>
+  <fieldset class="seg">
+    <legend>Range</legend>
+    {% for rg, label in ranges %}
+    <label class="segopt"><input type="radio" name="range" value="{{ rg }}" {% if rg == selected_range %}checked{% endif %}><span>{{ label }}</span></label>
+    {% endfor %}
+  </fieldset>
   {% if main_gsel %}{{ guardian_select('g_main', name, main_gsel) }}{% endif %}
 
   {% if companions %}
@@ -56,6 +62,46 @@
     {% if c.gsel %}{{ guardian_select('c' ~ loop.index0 ~ '_guardian', c.name, c.gsel) }}{% endif %}
     {% endfor %}
     <p class="hint">Untick anyone who isn't here today.</p>
+  </fieldset>
+  {% endif %}
+
+  <details class="manage guests">
+    <summary>Bringing a guest?</summary>
+    <p class="hint">Guests are signed in with you, on the range you picked above. Arrows are required (0 if not shooting).</p>
+    {% for i in guest_rows %}
+    <div class="row addrow">
+      <div class="grow">
+        <label for="guest{{ i }}_name">Guest name</label>
+        <input type="text" id="guest{{ i }}_name" name="guest{{ i }}_name" maxlength="{{ name_max }}" autocapitalize="words"
+               autocomplete="off" spellcheck="false">
+      </div>
+      <div class="arrows">
+        <label for="guest{{ i }}_arrows">Arrows</label>
+        <input type="text" id="guest{{ i }}_arrows" name="guest{{ i }}_arrows" inputmode="numeric" pattern="[0-9]*"
+               maxlength="2" autocomplete="off" placeholder="0">
+      </div>
+    </div>
+    {% endfor %}
+  </details>
+
+  {% if guests_on %}
+  <fieldset class="comps">
+    <legend>Guests on the range</legend>
+    {% for gst in guests_on %}
+    <div class="row comp">
+      {% if gst.mine %}
+      <label class="check grow">
+        <input type="checkbox" name="guest_leave" value="{{ gst.name_key }}" checked>
+        <span class="cname">{{ gst.name }} <small>(guest of {{ gst.guest_of }}) · sign out with me</small></span>
+      </label>
+      {% else %}
+      <span class="grow cname">{{ gst.name }} <small>(guest of {{ gst.guest_of }}, {{ gst.range }})</small></span>
+      {% endif %}
+      <button class="btn-small" type="submit" name="op" value="guest_out:{{ gst.name_key }}" formnovalidate
+              aria-label="Sign out {{ gst.name }} now">Sign out</button>
+    </div>
+    {% endfor %}
+    <p class="hint">When you sign out, ticked guests are signed out with you. Untick a guest who is staying on. <strong>Sign out</strong> signs just that guest out now.</p>
   </fieldset>
   {% endif %}
 
@@ -107,7 +153,7 @@
 </form>
 
 <div class="closebox">
-  <p class="hint">Last one out? <strong>Close range</strong> signs out everyone still on the range at the time above. You'll see who first and can cancel.</p>
+  <p class="hint">Last one out? <strong>Close range</strong> signs out everyone still on the range (or both ranges). You'll see who first, can change the time, and can cancel.</p>
   <button class="btn-close" type="submit" form="logform" formaction="{{ url_for('close_range') }}">Close range…</button>
 </div>
 

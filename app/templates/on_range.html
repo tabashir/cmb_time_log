@@ -3,18 +3,20 @@
 {% block head %}<meta http-equiv="refresh" content="60">{% endblock %}
 {% block content %}
 <h1>On the range now</h1>
-{% if people %}
-  <p class="total">{{ people | length }} {{ 'person' if people | length == 1 else 'people' }}, {{ total_arrows }} arrow{{ '' if total_arrows == 1 else 's' }}</p>
+{% if total == 0 %}<p class="total">Both ranges empty</p>{% endif %}
+{% for grp in groups %}
+  <h2>{{ grp.label }}{% if grp.people %}: {{ grp.people | length }} {{ 'person' if grp.people | length == 1 else 'people' }}, {{ grp.arrows }} arrow{{ '' if grp.arrows == 1 else 's' }}{% else %}: empty{% endif %}</h2>
+  {% if grp.people %}
   <ul class="people">
-  {% for p in people %}
+  {% for p in grp.people %}
     <li><span class="pname">{{ p.name }}</span>
         <span class="pmeta">{{ '?' if p.arrows is none else p.arrows }} arrows · in {{ p.since | hm }}</span>
+        {% if p.host %}<span class="pjunior">Guest of {{ p.host }}</span>{% endif %}
         {% if p.junior %}<span class="pjunior">Junior{% if p.guardian %}, with {{ p.guardian }}{% endif %}{% if p.unsupervised %} <strong class="warntext">⚠ {{ 'no guardians registered' if p.no_guardians else 'no guardian present' }}</strong>{% endif %}</span>{% endif %}</li>
   {% endfor %}
   </ul>
-{% else %}
-  <p class="total">Range empty</p>
-{% endif %}
+  {% endif %}
+{% endfor %}
 <p class="hint">Checked at {{ checked_at }}. Updates every minute.</p>
 <div class="navbar">
   <a href="{{ url_for('index') }}">← Back</a>

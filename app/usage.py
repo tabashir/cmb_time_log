@@ -17,10 +17,17 @@ Rules (also shown in the admin UI):
 - Sessions crossing midnight are split across days.
 - Daily usage = length of the UNION of everyone's sessions on that day,
   rounded to the nearest 0.5 h, half-up (1h15 -> 1.5 h, 1h14 -> 1.0 h).
+- Guests (name_key starting 'guest:', `guest_of` = host) occupy the range like anyone
+  else but are counted separately from members and listed with their host.
+- Range closure time: default = now rounded DOWN to the half hour; an explicit time is
+  snapped to the nearest 15 min (7 min down, 8 min up). Anyone whose sign-in is at or
+  after the closing time is signed out at the next 15-min mark strictly after their
+  sign-in (19:40 -> 19:45, 19:45 -> 20:00), so no session is zero length.
 """
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 
+GUEST_PREFIX = "guest:"   # same as members.GUEST_PREFIX (kept here so usage stays dependency-free)
 DEFAULT_MAX_OPEN = timedelta(hours=3)
 DEFAULT_MAX_SPAN = timedelta(hours=24)
 
@@ -32,6 +39,11 @@ class Session:
     start: datetime
     end: datetime
     kind: str  # 'closed' | 'missing' | 'ongoing'
+    host: str = ""  # guests: the member who brought them
+
+
+def _host(ev):
+    return (ev["guest_of"] if "guest_of" in _keys(ev) else None) or ""
 
 
 def _dt(ev):
@@ -62,7 +74,7 @@ def build_sessions(events, now, max_open=DEFAULT_MAX_OPEN, max_span=DEFAULT_MAX_
         end = min(start + max_open, _midnight_after(start))
         if next_in is not None:
             end = min(end, next_in)
-        sessions.append(Session(ev["name_key"], ev["name"], start, end, "missing"))
+        sessions.append(Session(ev["name_key"], ev["name"], start, end, "missing", _host(ev)))
 
     for evs in by_person.values():
         open_ev = None
@@ -81,12 +93,13 @@ def build_sessions(events, now, max_open=DEFAULT_MAX_OPEN, max_span=DEFAULT_MAX_
                     close_missing(open_ev, start)
                     unmatched.append(ev)
                 else:
-                    sessions.append(Session(ev["name_key"], open_ev["name"], start, t, "closed"))
+                    sessions.append(Session(ev["name_key"], open_ev["name"], start, t, "closed", _host(open_ev)))
                 open_ev = None
         if open_ev is not None:
             start = _dt(open_ev)
             if start.date() == now.date():
-                sessions.append(Session(open_ev["name_key"], open_ev["name"], start, max(start, now), "ongoing"))
+                sessions.append(Session(open_ev["name_key"], open_ev["name"], start, max(start, now), "ongoing",
+                                        _host(open_ev)))
             else:
                 close_missing(open_ev, start)
     return sessions, unmatched
@@ -112,13 +125,16 @@ def day_usage(sessions, unmatched, day):
     """Usage for one calendar day from already-built sessions."""
     d0 = datetime.combine(day, time())
     d1 = d0 + timedelta(days=1)
-    clipped, members, estimated, ongoing = [], set(), set(), set()
+    clipped, members, guests, estimated, ongoing = [], set(), {}, set(), set()
     for s in sessions:
         overlaps = s.start < d1 and s.end > d0
         zero_len_in_day = s.start == s.end and d0 <= s.start < d1
         if not (overlaps or zero_len_in_day):
             continue
-        members.add(s.name_key)
+        if s.name_key.startswith(GUEST_PREFIX):
+            guests.setdefault(s.name_key, (s.name, s.host))
+        else:
+            members.add(s.name_key)
         if s.kind == "missing":
             estimated.add(s.name)
         elif s.kind == "ongoing":
@@ -135,6 +151,7 @@ def day_usage(sessions, unmatched, day):
         "rounded_hours": round_half_hour(raw),
         "members": len(members),
         "member_keys": members,
+        "guests": sorted(guests.values(), key=lambda g: (g[1].lower(), g[0].lower())),  # [(guest, host)]
         "estimated": sorted(estimated),
         "ongoing": sorted(ongoing),
         "unmatched": unmatched_names,
@@ -160,7 +177,7 @@ def monthly(days):
         key = d["date"].strftime("%Y-%m")
         m = months.setdefault(key, {"month": key, "hours": 0.0, "days_used": 0,
                                     "member_keys": set(), "estimated": False, "unmatched": False,
-                                    "unsupervised_days": 0})
+                                    "unsupervised_days": 0, "guest_visits": 0})
         m["hours"] += d["rounded_hours"]
         if d["raw_seconds"] > 0:
             m["days_used"] += 1
@@ -168,6 +185,7 @@ def monthly(days):
         m["estimated"] |= bool(d["estimated"])
         m["unmatched"] |= bool(d["unmatched"])
         m["unsupervised_days"] += 1 if d.get("unsupervised") else 0
+        m["guest_visits"] += len(d.get("guests", ()))
     for m in months.values():
         m["members"] = len(m["member_keys"])
     return [months[k] for k in sorted(months)]
@@ -197,6 +215,29 @@ def to_close(events, close_time):
     after the closing time or who already have a later sign-out."""
     present, _ = presence(events, close_time)
     return [ev for ev in present if _dt(ev) <= close_time]
+
+
+def round_down_30(t):
+    """Default closing time: t rounded DOWN to :00 or :30."""
+    return t.replace(minute=t.minute - t.minute % 30, second=0, microsecond=0)
+
+
+def snap_15(t):
+    """Explicit closing time: nearest :00/:15/:30/:45 (up to 7 min down, 8+ min up).
+    Never moves to the next day: 23:53 -> 23:45, not 00:00."""
+    t = t.replace(second=0, microsecond=0)
+    base = t.replace(minute=t.minute - t.minute % 15)
+    out = base + timedelta(minutes=15) if t.minute % 15 >= 8 else base
+    return out if out.date() == t.date() else base
+
+
+def close_out_time(signin_time, close_time):
+    """Sign-out time a closure gives one person: the closing time, unless that is at or
+    before their sign-in, then the next 15-min mark strictly after the sign-in."""
+    if close_time > signin_time:
+        return close_time
+    t = signin_time.replace(second=0, microsecond=0)
+    return t.replace(minute=t.minute - t.minute % 15) + timedelta(minutes=15)
 
 
 def fmt_duration(seconds):

@@ -8,7 +8,7 @@
 <h2>On the range now: {{ present | length }} {{ 'person' if present | length == 1 else 'people' }}, {{ present_arrows }} arrow{{ '' if present_arrows == 1 else 's' }}</h2>
 {% if present %}
   <ul>
-  {% for r in present %}<li><strong>{{ r.name }}</strong> — in since {{ r.event_time | hm }}, {{ '?' if r.arrows is none else r.arrows }} arrows{% if r.submitted_by and r.submitted_by | lower != r.name_key %} <span class="tag-closure">(signed in by {{ r.submitted_by }})</span>{% endif %}{% if r.junior %} · junior{% if r.guardian %}, with {{ r.guardian }}{% endif %}{% if r.unsupervised %} <span class="flag">⚠ {{ 'no guardians registered' if r.no_guardians else 'no guardian present' }}</span>{% endif %}{% endif %}</li>{% endfor %}
+  {% for r in present %}<li><strong>{{ r.name }}</strong>{% if r.guest %} <span class="tag-closure">(guest of {{ r.guest_of }})</span>{% endif %} — {{ r.range }}, in since {{ r.event_time | hm }}, {{ '?' if r.arrows is none else r.arrows }} arrows{% if r.submitted_by and r.submitted_by | lower != r.name_key %} <span class="tag-closure">(signed in by {{ r.submitted_by }})</span>{% endif %}{% if r.junior %} · junior{% if r.guardian %}, with {{ r.guardian }}{% endif %}{% if r.unsupervised %} <span class="flag">⚠ {{ 'no guardians registered' if r.no_guardians else 'no guardian present' }}</span>{% endif %}{% endif %}</li>{% endfor %}
   </ul>
 {% else %}
   <p class="small">Range empty.</p>
@@ -32,7 +32,7 @@
 {% if day.unsupervised %}<p class="flag">⚠ Juniors without a registered guardian present ({{ day.unsup_seconds | dur }}): {% for n, a, b in day.unsupervised %}{{ n }} {{ a.strftime('%H:%M') }}–{{ '24:00' if b.date() > day.date else b.strftime('%H:%M') }}{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
 <p>Occupied: {% for a, b in day.periods %}{{ a.strftime('%H:%M') }}–{{ '24:00' if b.date() > day.date else b.strftime('%H:%M') }}{{ ', ' if not loop.last }}{% else %}none{% endfor %}</p>
 {% if flags_text(day) %}<p class="flag">⚑ {{ flags_text(day) }}</p>{% endif %}
-{% for c in day_closures %}<p>🔒 Closed {{ c.closed_at | hm }} by <strong>{{ c.closed_by }}</strong>, {{ c.signed_out if c.signed_out else 'nobody' }} signed out</p>{% else %}<p class="small">No range closure recorded for this day.</p>{% endfor %}
+{% for c in day_closures %}<p>🔒 Closed {{ c.range if c.range != 'both' else 'both ranges' }} {{ c.closed_at | hm }} by <strong>{{ c.closed_by }}</strong>, {{ c.signed_out if c.signed_out else 'nobody' }} signed out</p>{% else %}<p class="small">No range closure recorded for this day.</p>{% endfor %}
 <p class="small">Usage = time at least one person was on the range (overlaps counted once), from the times members entered. Rounded to the nearest 0.5 h, half-up (1h15 → 1.5 h, 1h14 → 1.0 h). A sign-in with no sign-out is closed after {{ max_open_h }} h, at midnight, or at that person's next sign-in, whichever is first, and flagged as estimated. Sign-ins from today with no sign-out count up to now. Sign-outs with no sign-in are ignored and flagged. Sessions past midnight are split across days. Junior supervision uses the <em>current</em> guardian list (Juniors &amp; guardians page), also for past days.</p>
 
 <h2>Entries</h2>
@@ -48,20 +48,21 @@
 <p class="small">{{ rows | length }} entries. <span class="flag">⚑</span> = entered time differs from when the server received it by over 15 min (back-dated or wrong phone clock).</p>
 <div class="tablewrap">
 <table>
-  <thead><tr><th>Date</th><th>Time</th><th>Name</th><th>Action</th><th>Arrows</th><th>Junior / guardian</th><th>Received</th></tr></thead>
+  <thead><tr><th>Date</th><th>Time</th><th>Name</th><th>Range</th><th>Action</th><th>Arrows</th><th>Junior / guardian</th><th>Received</th></tr></thead>
   <tbody>
   {% for r in rows %}
     <tr>
       <td>{{ r.event_time[:10] }}</td>
       <td>{{ r.event_time | hm }}</td>
-      <td>{{ r.name }}{% if r.closure_id %} <span class="tag-closure">(range closed by {{ r.closed_by }})</span>{% elif r.submitted_by and r.submitted_by | lower != r.name_key %} <span class="tag-closure">(by {{ r.submitted_by }})</span>{% endif %}</td>
+      <td>{{ r.name }}{% if r.closure_id %} <span class="tag-closure">(range closed by {{ r.closed_by }})</span>{% elif r.submitted_by and r.submitted_by | lower != r.name_key %} <span class="tag-closure">(by {{ r.submitted_by }})</span>{% endif %}{% if r.guest_of %} <span class="tag-closure">guest of {{ r.guest_of }}</span>{% endif %}</td>
+      <td>{{ r.range }}</td>
       <td class="tag-{{ r.action }}">{{ 'IN' if r.action == 'in' else 'OUT' }}</td>
       <td>{{ '' if r.arrows is none else r.arrows }}</td>
       <td>{% if r.name_key in junior_keys %}junior{% if r.guardian %}: {{ r.guardian }}{% endif %}{% if r.guardian_absent %} <span class="flag">⚠ {{ 'guardian absent' if r.guardian else 'no guardians registered' }}</span>{% endif %}{% elif r.guardian %}{{ r.guardian }}{% endif %}</td>
       <td>{{ r.received_at.replace('T', ' ') }}{% if drift(r) %} <span class="flag" title="Time edited or phone clock off">⚑</span>{% endif %}</td>
     </tr>
   {% else %}
-    <tr><td colspan="7" class="small">No entries for this filter.</td></tr>
+    <tr><td colspan="8" class="small">No entries for this filter.</td></tr>
   {% endfor %}
   </tbody>
 </table>
@@ -71,12 +72,12 @@
 <p class="small">Same date range as the entries filter above.</p>
 <div class="tablewrap">
 <table>
-  <thead><tr><th>Date</th><th>Closed at</th><th>Closed by</th><th>Signed out</th><th>Received</th></tr></thead>
+  <thead><tr><th>Date</th><th>Closed at</th><th>Range</th><th>Closed by</th><th>Signed out</th><th>Received</th></tr></thead>
   <tbody>
   {% for c in closures %}
-    <tr><td>{{ c.closed_at[:10] }}</td><td>{{ c.closed_at | hm }}</td><td>{{ c.closed_by }}</td><td>{{ c.signed_out }}</td><td>{{ c.received_at.replace('T', ' ') }}</td></tr>
+    <tr><td>{{ c.closed_at[:10] }}</td><td>{{ c.closed_at | hm }}</td><td>{{ c.range }}</td><td>{{ c.closed_by }}</td><td>{{ c.signed_out }}</td><td>{{ c.received_at.replace('T', ' ') }}</td></tr>
   {% else %}
-    <tr><td colspan="5" class="small">No closures in this range.</td></tr>
+    <tr><td colspan="6" class="small">No closures in this range.</td></tr>
   {% endfor %}
   </tbody>
 </table>
