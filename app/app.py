@@ -608,11 +608,11 @@ CLOSE_SCOPES = RANGES + ("both",)
 
 def close_form():
     """Validate the close-range form. Returns (name, close_time, override, error).
-    No explicit time: now rounded down to the half hour. Explicit HH:MM: snapped to 15 min."""
+    No explicit time: now rounded down to 15 min. Explicit HH:MM: snapped to 15 min."""
     name = clean_name(request.form.get("name"))
     now = now_local()
     override = (request.form.get("close_at") or "").strip()[:5]
-    close_time = usage.round_down_30(now)
+    close_time = usage.round_down_15(now)
     if override:
         try:
             close_time = usage.snap_15(datetime.combine(now.date(), datetime.strptime(override, "%H:%M").time()))

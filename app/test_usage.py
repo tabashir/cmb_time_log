@@ -3,7 +3,7 @@ import unittest
 from datetime import date, datetime, timedelta
 
 from usage import (build_sessions, close_out_time, day_usage, merge_intervals, monthly, presence,
-                   round_down_30, round_half_hour, snap_15, to_close, usage_range)
+                   round_down_15, round_half_hour, snap_15, to_close, usage_range)
 
 _id = [0]
 
@@ -210,13 +210,14 @@ class CloseRange(unittest.TestCase):
 
 
 class CloseTimeRounding(unittest.TestCase):
-    def test_round_down_30(self):
-        for t, want in [("21:00", "21:00"), ("21:01", "21:00"), ("21:29", "21:00"), ("21:30", "21:30"),
-                        ("21:59", "21:30"), ("00:14", "00:00"), ("23:59", "23:30")]:
-            self.assertEqual(round_down_30(dt(f"2026-11-22T{t}")), dt(f"2026-11-22T{want}"), t)
+    def test_round_down_15(self):
+        for t, want in [("21:00", "21:00"), ("21:01", "21:00"), ("21:14", "21:00"), ("21:15", "21:15"),
+                        ("21:29", "21:15"), ("21:30", "21:30"), ("21:44", "21:30"), ("21:59", "21:45"),
+                        ("00:14", "00:00"), ("23:59", "23:45")]:
+            self.assertEqual(round_down_15(dt(f"2026-11-22T{t}")), dt(f"2026-11-22T{want}"), t)
 
-    def test_round_down_30_drops_seconds(self):
-        self.assertEqual(round_down_30(datetime(2026, 11, 22, 21, 30, 59, 999)), dt("2026-11-22T21:30"))
+    def test_round_down_15_drops_seconds(self):
+        self.assertEqual(round_down_15(datetime(2026, 11, 22, 21, 44, 59, 999)), dt("2026-11-22T21:30"))
 
     def test_snap_15(self):
         for t, want in [("21:00", "21:00"), ("21:07", "21:00"), ("21:08", "21:15"), ("21:15", "21:15"),

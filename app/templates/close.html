@@ -7,7 +7,7 @@
 <form method="post" action="{{ url_for('close_range') }}">
   <input type="hidden" name="name" value="{{ name }}">
   <p>Closing by <strong>{{ name }}</strong> at <strong>{{ close_time.strftime('%H:%M') }}</strong>
-    <span class="hint">({{ 'now, rounded down to the half hour' if default_time else 'your time, rounded to the nearest 15 min' }})</span></p>
+    <span class="hint">({{ 'now, rounded down to 15 min' if default_time else 'your time, rounded to the nearest 15 min' }})</span></p>
 
   <fieldset class="scopes">
     <legend>Which range?</legend>

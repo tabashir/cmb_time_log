@@ -19,7 +19,7 @@ Rules (also shown in the admin UI):
   rounded to the nearest 0.5 h, half-up (1h15 -> 1.5 h, 1h14 -> 1.0 h).
 - Guests (name_key starting 'guest:', `guest_of` = host) occupy the range like anyone
   else but are counted separately from members and listed with their host.
-- Range closure time: default = now rounded DOWN to the half hour; an explicit time is
+- Range closure time: default = now rounded DOWN to the quarter hour; an explicit time is
   snapped to the nearest 15 min (7 min down, 8 min up). Anyone whose sign-in is at or
   after the closing time is signed out at the next 15-min mark strictly after their
   sign-in (19:40 -> 19:45, 19:45 -> 20:00), so no session is zero length.
@@ -217,9 +217,9 @@ def to_close(events, close_time):
     return [ev for ev in present if _dt(ev) <= close_time]
 
 
-def round_down_30(t):
-    """Default closing time: t rounded DOWN to :00 or :30."""
-    return t.replace(minute=t.minute - t.minute % 30, second=0, microsecond=0)
+def round_down_15(t):
+    """Default closing time: t rounded DOWN to :00/:15/:30/:45."""
+    return t.replace(minute=t.minute - t.minute % 15, second=0, microsecond=0)
 
 
 def snap_15(t):

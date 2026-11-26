@@ -202,11 +202,11 @@ class CloseTimes(Base):
     def out_time(self, name):
         return [r["event_time"][11:] for r in self.rows() if r["name"] == name and r["action"] == "out"][0]
 
-    def test_default_rounds_down_to_half_hour(self):
+    def test_default_rounds_down_to_15(self):
         self.sign("Jez", "in", "19:00")
         self.close("Jez")                                   # now 21:50
-        self.assertEqual(self.out_time("Jez"), "21:30")
-        self.assertEqual(self.rows("SELECT closed_at FROM closures")[0]["closed_at"], "2026-11-22T21:30")
+        self.assertEqual(self.out_time("Jez"), "21:45")
+        self.assertEqual(self.rows("SELECT closed_at FROM closures")[0]["closed_at"], "2026-11-22T21:45")
 
     def test_override_snaps_to_15(self):
         self.sign("Jez", "in", "19:00")
@@ -223,9 +223,9 @@ class CloseTimes(Base):
         self.assertEqual(self.out_time("Kim"), "21:30")     # on a mark: strictly after
 
     def test_default_time_before_late_signin(self):
-        self.sign("Amy", "in", "21:40")
-        self.close("Amy")                                   # default 21:30 < 21:40
-        self.assertEqual(self.out_time("Amy"), "21:45")
+        self.sign("Amy", "in", "21:47")
+        self.close("Amy")                                   # default 21:45 < 21:47
+        self.assertEqual(self.out_time("Amy"), "22:00")
 
     def test_future_override_rejected(self):
         self.sign("Jez", "in", "19:00")
