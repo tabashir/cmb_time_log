@@ -114,7 +114,10 @@
                cursor:pointer; font-family:inherit; }
   .btn-small.danger { border-color:var(--out); color:var(--out); min-height:44px; }
 
-  .closebox { margin-top:40px; padding-top:16px; border-top:2px dashed var(--line); }
+  /* Same card look as the "Bringing a guest?" / family dropdowns. */
+  .closebox { margin-top:20px; padding:0 14px 14px; border:1.5px solid var(--line); border-radius:12px; background:var(--card); }
+  .sechead { font-size:inherit; font-weight:700; margin:0; min-height:50px; display:flex; align-items:center; }
+  .closebox .btn-close { margin-top:0; }
   .btn-close { min-height:50px; font-size:1rem; padding:12px 16px; border-radius:10px; background:transparent;
                color:var(--fg); border:1.5px solid var(--muted); cursor:pointer; margin-top:10px; font-family:inherit; }
   .btn-close.go { background:var(--fg); color:var(--bg); font-weight:800; font-size:1.15rem; padding:16px 20px;
