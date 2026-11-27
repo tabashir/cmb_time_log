@@ -155,8 +155,11 @@
 
 <section class="closebox" aria-labelledby="closehead">
   <h2 class="sechead" id="closehead">Close range</h2>
-  <button class="btn-close" type="submit" form="logform" formaction="{{ url_for('close_range') }}">Close range…</button>
-  <p class="hint">Last one out? <strong>Close range</strong> signs out everyone still on the range (or both ranges).</p>
+  <div class="closerow">
+    <span>Last one out?</span>
+    <button class="btn-close" type="submit" form="logform" formaction="{{ url_for('close_range') }}">Close range…</button>
+  </div>
+  <p class="hint"><strong>Close range</strong> signs out everyone still on the range (or both ranges).</p>
 </section>
 
 {% if name %}
