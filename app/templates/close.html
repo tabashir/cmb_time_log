@@ -30,6 +30,16 @@
     <p>Nobody is signed in{% if scope != 'both' %} on the {{ scope }} range{% endif %}. The closure will still be recorded to show the range was checked and locked.</p>
   {% endif %}
 
+  <h2>Closing checklist</h2>
+  <div class="checklists">
+    {% for label, items in checklists %}
+    <div>
+      <h3>{{ label }}</h3>
+      <ul>{% for item in items %}<li>{{ item }}</li>{% endfor %}</ul>
+    </div>
+    {% endfor %}
+  </div>
+
   {% if need_pin %}
     <label for="pin">Keyholder PIN</label>
     <input type="text" id="pin" name="pin" inputmode="numeric" pattern="[0-9]*" autocomplete="off" required>

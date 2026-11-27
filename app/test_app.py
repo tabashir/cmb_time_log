@@ -336,6 +336,15 @@ class CloseTimes(Base):
         self.assertEqual(r.status_code, 400)
         self.assertEqual(self.rows("SELECT * FROM closures"), [])
 
+    def test_close_page_shows_both_checklists(self):
+        for scope in ("outdoor", "indoor", "both"):
+            html = self.c.post("/close", data={"name": "Jez", "scope": scope}).data.decode()
+            self.assertIn("<h3>Outdoor</h3>", html)
+            self.assertIn("<h3>Indoor</h3>", html)
+            for item in appmod.CLOSING_CHECKLIST["outdoor"] + appmod.CLOSING_CHECKLIST["indoor"]:
+                self.assertIn(f"<li>{item}</li>", html)
+            self.assertLess(html.index("<h3>Outdoor</h3>"), html.index("<h3>Indoor</h3>"))
+
     def test_preview_writes_nothing(self):
         self.sign("Jez", "in", "19:00")
         r = self.c.post("/close", data={"name": "Jez", "close_at": "21:08"})

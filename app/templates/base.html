@@ -29,7 +29,7 @@
   :focus-visible { outline:3px solid var(--focus); outline-offset:2px; }
 
   /* Inputs: >=16px text so iOS doesn't zoom; >=48px tall for thumbs. */
-  input[type=text], input[type=number], input[type=datetime-local], input[type=date] {
+  input[type=text], input[type=number], input[type=datetime-local], input[type=date], input[type=time] {
     width:100%; min-width:0; font-size:18px; min-height:50px; padding:10px 12px; border:1.5px solid var(--line);
     border-radius:10px; background:var(--card); color:var(--fg); font-family:inherit; }
   input[type=datetime-local] { -webkit-appearance:none; appearance:none; display:block; text-align:left; }
@@ -157,6 +157,11 @@
   .check:has(input:not(:checked)) .since { text-decoration:none; }
   fieldset.scopes { border:0; padding:0; margin:12px 0 0; display:grid; gap:8px; }
   fieldset.scopes legend { font-weight:600; padding:0; margin-bottom:6px; }
+  /* Two columns down to ~300px wide, stacked only below that. */
+  .checklists { display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:4px 14px; font-size:.95rem; }
+  .checklists h3 { font-size:1rem; margin:0 0 4px; }
+  .checklists ul { margin:0; padding-left:18px; }
+  .checklists li { margin:2px 0; }
   .pjunior { flex-basis:100%; font-size:.95rem; color:var(--muted); }
   .card { background:var(--card); border:1.5px solid var(--line); border-radius:12px; padding:4px 14px 14px; margin-top:16px; }
   .card.inactive { opacity:.65; }

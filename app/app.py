@@ -48,6 +48,29 @@ MEMBER_PIN = os.environ.get("MEMBER_PIN", "")
 CLOSE_FUTURE_SLACK = timedelta(minutes=15)
 MAX_OPEN = timedelta(hours=float(os.environ.get("MAX_OPEN_HOURS", 3)))
 RANGE_LABELS = {"outdoor": "Outdoor", "indoor": "Indoor", "both": "Both ranges"}
+# Closing checklist shown on the Close range page (reference only, nothing is ticked or stored).
+CLOSING_CHECKLIST = {
+    "outdoor": [
+        "Flags away",
+        "Path rope away",
+        "Bosses away",
+        "Trolley away",
+        "Both sheds locked",
+        "Gate locked",
+    ],
+    "indoor": [
+        "Bosses away",
+        "Nets back",
+        "Cupboard locked",
+        "Heaters off in range",
+        "Heaters off in ante-room",
+        "Heaters off in pistol range",
+        "Range lights off",
+        "Range door locked",
+        "Reception lights off",
+        "Door locked",
+    ],
+}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS entries (
@@ -694,6 +717,7 @@ def close_range():
                for r in present if scope == "both" or r["range"] == scope]
     page = dict(club=CLUB_NAME, name=name, close_time=close_time, override=override, scope=scope,
                 targets=targets, need_pin=bool(KEYHOLDER_PIN), error=error, default_time=not override,
+                checklists=[(RANGE_LABELS[rg], CLOSING_CHECKLIST[rg]) for rg in RANGES],
                 scopes=[(s, RANGE_LABELS[s], sum(1 for r in present if s == "both" or r["range"] == s))
                         for s in CLOSE_SCOPES])
 
