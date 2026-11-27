@@ -31,6 +31,8 @@ class Base(unittest.TestCase):
             with conn:
                 conn.execute("DELETE FROM entries")
                 conn.execute("DELETE FROM closures")
+                conn.execute("DELETE FROM junior_guardians")
+                conn.execute("DELETE FROM juniors")
         self.c = appmod.app.test_client()
 
     def unlock(self, c=None):
@@ -179,10 +181,10 @@ class Ranges(Base):
         self.close("Amy")
         self.assertEqual(self.outs(), ["Amy"])
 
-    def test_switching_range_closes_old_session(self):
-        self.sign("Jez", "in", "21:00", rng="indoor")
+    def test_signing_in_again_on_other_range_is_skipped(self):
+        self.sign("Jez", "in", "21:00", rng="indoor")      # already on: range and time untouched
         rows = [(r["action"], r["range"], r["event_time"][11:]) for r in self.rows() if r["name"] == "Jez"]
-        self.assertEqual(rows, [("in", "outdoor", "20:00"), ("out", "outdoor", "21:00"), ("in", "indoor", "21:00")])
+        self.assertEqual(rows, [("in", "outdoor", "20:00")])
 
     def test_usage_split_by_range(self):
         self.sign("Jez", "out", "21:00")
@@ -192,6 +194,78 @@ class Ranges(Base):
             self.assertEqual(appmod.usage_days(day, day, "outdoor")[0]["raw_seconds"], 3600)
             self.assertEqual(appmod.usage_days(day, day, "indoor")[0]["raw_seconds"], 5400)
             self.assertEqual(appmod.usage_days(day, day)[0]["raw_seconds"], 5400)
+
+
+class Groups(Base):
+    """Phone owner + companions (also how members log archers without a phone)."""
+    def setUp(self):
+        super().setUp()
+        self.unlock()
+
+    def group(self, action, t, owner=True, sam=True, **extra):
+        data = {"main_tick": "1", "c0_name": "Sam", "c0_arrows": "4", **extra}
+        if owner:
+            data["main_on"] = "1"
+        if sam:
+            data["c0_on"] = "1"
+        return self.sign("Jez", action, t, **data)
+
+    def ins(self, name):
+        return [(r["event_time"][11:], r["arrows"], r["range"]) for r in self.rows()
+                if r["name"] == name and r["action"] == "in"]
+
+    def outs(self):
+        return sorted(r["name"] for r in self.rows() if r["action"] == "out")
+
+    def test_already_signed_in_keeps_original_time_when_companion_added(self):
+        self.sign("Jez", "in", "20:00", arrows="6")
+        r = self.group("in", "21:00", arrows="9", rng="indoor")
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(self.ins("Jez"), [("20:00", 6, "outdoor")])
+        self.assertEqual(self.ins("Sam"), [("21:00", 4, "indoor")])
+
+    def test_all_ticked_already_on_writes_nothing(self):
+        self.group("in", "20:00")
+        n = len(self.rows())
+        self.group("in", "21:00")
+        self.assertEqual(len(self.rows()), n)
+
+    def test_companion_signed_out_alone(self):
+        self.group("in", "20:00")
+        self.group("out", "21:00", owner=False)
+        self.assertEqual(self.outs(), ["Sam"])
+
+    def test_owner_signed_out_alone_companion_stays(self):
+        self.group("in", "20:00")
+        self.group("out", "21:00", sam=False)
+        self.assertEqual(self.outs(), ["Jez"])
+        self.assertIn(b"Sam", self.c.get("/on-range").data)
+
+    def test_sign_out_skips_people_not_signed_in(self):
+        self.sign("Jez", "in", "20:00")
+        self.group("out", "21:00")                          # Sam was never in: no stray sign-out
+        self.assertEqual(self.outs(), ["Jez"])
+
+    def test_owner_unticked_signs_in_companion_only(self):
+        self.group("in", "20:00", owner=False)
+        self.assertEqual(self.ins("Jez"), [])
+        self.assertEqual(len(self.ins("Sam")), 1)
+
+    def test_junior_with_guardian_already_on(self):
+        with appmod.app.app_context():
+            conn = appmod.db()
+            with conn:
+                jid = conn.execute("INSERT INTO juniors (name, name_key) VALUES ('Sam', 'sam')").lastrowid
+                conn.execute("INSERT INTO junior_guardians VALUES (?, 'Jez', 'jez')", (jid,))
+        self.sign("Jez", "in", "20:00")
+        self.group("in", "21:00", c0_guardian="Jez")
+        sam = [r for r in self.rows() if r["name"] == "Sam"][0]
+        self.assertEqual((sam["guardian"], sam["guardian_absent"]), ("Jez", 0))
+        r = self.c.post("/log", data={"name": "Jez", "arrows": "6", "action": "out", "range": "outdoor",
+                                      "event_time": "2026-11-22T21:30", "main_tick": "1", "main_on": "1",
+                                      "c0_name": "Sam"}, follow_redirects=True)
+        self.assertIn("Sam is still on the range with no guardian present", r.data.decode())
+        self.assertEqual(self.outs(), ["Jez"])
 
 
 class CloseTimes(Base):

@@ -153,6 +153,8 @@
   .segopt input:focus-visible + span { outline:3px solid var(--focus); outline-offset:2px; }
   details.manage + details.manage { margin-top:12px; }
   .comp small { font-weight:400; color:var(--muted); }
+  .comp small.since { display:block; line-height:1.2; }
+  .check:has(input:not(:checked)) .since { text-decoration:none; }
   fieldset.scopes { border:0; padding:0; margin:12px 0 0; display:grid; gap:8px; }
   fieldset.scopes legend { font-weight:600; padding:0; margin-bottom:6px; }
   .pjunior { flex-basis:100%; font-size:.95rem; color:var(--muted); }

@@ -361,7 +361,8 @@ def index():
         opts, default = supervision.guardian_options(key, J, present_keys, group_keys, name.lower(),
                                                      st["guardians"].get(key), display)
         return {"options": opts, "default": default}
-    companions = [dict(c, gsel=gsel(c["name"])) for c in st["companions"]]
+    since = {r["name_key"]: r["event_time"][11:16] for r in present}
+    companions = [dict(c, gsel=gsel(c["name"]), since=since.get(c["name"].lower())) for c in st["companions"]]
     return render_template(
         "index.html",
         club=CLUB_NAME,
@@ -369,6 +370,7 @@ def index():
         arrows="" if st["arrows"] is None else st["arrows"],
         companions=companions,
         main_gsel=gsel(name) if name else None,
+        main_since=since.get(name.lower()) if name else None,
         can_add=len(st["companions"]) < COMPANIONS_MAX,
         manage=request.args.get("manage") == "1",
         action=action,
@@ -504,25 +506,52 @@ def log():
     if not name:
         return fail("Please enter your name.")
     rng = state["range"]
+    # Ticked people. The phone owner has a tick box too once there are companions (main_tick marks
+    # that it was shown); without companions the owner is always included.
+    owner_on = not request.form.get("main_tick") or bool(request.form.get("main_on"))
     # Arrows are validated from what was actually posted (not the remembered fallback).
-    group = [(name, parse_arrows(raw_main_arrows))] + [
+    ticked = ([(name, parse_arrows(raw_main_arrows))] if owner_on else []) + [
         (c["name"], parse_arrows(raw_comp_arrows.get(c["name"].lower(), "")))
         for c in state["companions"] if c["checked"]]
-    group_keys = [n.lower() for n, _ in group]
+    present_now = current_presence()[0]
+    present_map = {r["name_key"]: r for r in present_now}
+    ticked_guests = set(request.form.getlist("guest_leave"))
+    leaving_guests = [] if action == "in" else [
+        r for r in present_now if is_guest_key(r["name_key"]) and r["name_key"] in ticked_guests]
 
-    guests = []
+    # Each person is handled on their own: sign-in skips anyone already on the range (their original
+    # sign-in, range and arrows stay); sign-out only applies to people currently signed in.
+    guests, skipped, open_in = [], [], {}
     if action == "in":
-        guests, err = form_guests(group_keys)
+        group = [(n, a) for n, a in ticked if n.lower() not in present_map]
+        skipped = [f"{n} (on since {present_map[n.lower()]['event_time'][11:16]})"
+                   for n, _ in ticked if n.lower() in present_map]
+        guests, err = form_guests([n.lower() for n, _ in ticked])
         if err:
             return fail(err)
+        skipped += [f"guest {n}" for n, _ in guests if guest_key(n) in present_map]
+        guests = [(n, a) for n, a in guests if guest_key(n) not in present_map]
+        if not group and not guests:
+            return fail(("Already signed in: " + ", ".join(skipped) + ". " if skipped else "Tick who is signing in. ")
+                        + "Nothing was saved.")
         bad = [n for n, a in group + guests if a is None]
         if bad:
             return fail(f"Enter the number of arrows (0–{ARROWS_MAX}) for: " + ", ".join(bad) + ". Nothing was saved.")
+    else:
+        # A sign-in left open from an earlier day can still be signed out (back-dated).
+        for n, _ in ticked:
+            e = present_map.get(n.lower()) or last_entry(n.lower())
+            if e and e["action"] == "in":
+                open_in[n.lower()] = e
+        group = [(n, a) for n, a in ticked if n.lower() in open_in]
+        skipped = [n for n, _ in ticked if n.lower() not in open_in]
+        if not group and not leaving_guests:
+            return fail(("Not signed in: " + ", ".join(skipped) + ". " if skipped else "Tick who is signing out. ")
+                        + "Nothing was saved.")
+    group_keys = [n.lower() for n, _ in group]
 
     # Junior rule: allow, but warn and flag (never block a sign-in or sign-out for it).
     J = juniors_map()
-    present_now = current_presence()[0]
-    present_map = {r["name_key"]: r for r in present_now}
     display = {r["name_key"]: r["name"] for r in present_now}
     display.update({n.lower(): n for n, _ in group})
     checks, warnings = {}, []
@@ -549,28 +578,17 @@ def log():
     received = now_local()
     event = parse_event_time(request.form.get("event_time")) or received
     ip = client_ip()
-    # Signing out: guests ticked "sign out with me" (ticked by default for the group's own guests) leave too.
+    # Guests ticked "sign out with me" (ticked by default for the group's own guests) leave too.
     # Unticked guests stay on, still attributed to their host.
-    ticked = set(request.form.getlist("guest_leave"))
-    leaving_guests = [] if action == "in" else [
-        r for r in present_now if is_guest_key(r["name_key"]) and r["name_key"] in ticked]
     conn = db()
     with conn:   # whole group in one transaction
-        if action == "in":
-            # Moving to the other range: close the session there first so it isn't left open.
-            for key in group_keys + [guest_key(n) for n, _ in guests]:
-                p = present_map.get(key)
-                if p and p["range"] != rng and datetime.fromisoformat(p["event_time"]) <= event:
-                    insert_entry(conn, p["name"], key, "out", event, received, ip, submitted_by=name,
-                                 range=p["range"], guest_of=p["guest_of"])
         for n, a in group:
             c = checks.get(n.lower())
-            p = present_map.get(n.lower())
             insert_entry(conn, n, n.lower(), action, event, received, ip,
                          arrows=a if action == "in" else None, submitted_by=name,
                          guardian=c["guardian"] if c else None,
                          guardian_absent=(1 if c["absent"] else 0) if c else None,
-                         range=rng if action == "in" or not p else p["range"])
+                         range=rng if action == "in" else open_in[n.lower()]["range"])
         for n, a in guests:
             insert_entry(conn, n, guest_key(n), "in", event, received, ip, arrows=a, submitted_by=name,
                          range=rng, guest_of=name)
@@ -582,10 +600,15 @@ def log():
     if action == "in":
         who = ", ".join(f"{n} ({a} arrow{'' if a == 1 else 's'})" for n, a in group)
         if guests:
-            who += "; guests: " + ", ".join(f"{n} ({a} arrow{'' if a == 1 else 's'})" for n, a in guests)
+            who += ("; guests: " if who else "Guests: ") + ", ".join(f"{n} ({a} arrow{'' if a == 1 else 's'})" for n, a in guests)
         flash(f"Signed in ({RANGE_LABELS[rng].lower()}): {who} at {when}", "ok")
+        if skipped:
+            flash("Already signed in, left as they were: " + ", ".join(skipped), "warn")
     else:
-        flash(f"Signed out: {', '.join(n for n, _ in group)} at {when}", "ok")
+        if group:
+            flash(f"Signed out: {', '.join(n for n, _ in group)} at {when}", "ok")
+        if skipped:
+            flash("Not signed in, so not signed out: " + ", ".join(skipped), "warn")
         if leaving_guests:
             flash("Guests signed out with you: " + ", ".join(r["name"] for r in leaving_guests), "ok")
     for w in warnings:

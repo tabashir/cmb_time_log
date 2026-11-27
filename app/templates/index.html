@@ -47,11 +47,19 @@
   {% if companions %}
   <fieldset class="comps">
     <legend>With you today</legend>
+    <input type="hidden" name="main_tick" value="1">
+    <div class="row comp">
+      <label class="check grow">
+        <input type="checkbox" name="main_on" value="1" checked>
+        <span class="cname">{{ name or 'You' }} <small>(you)</small>{% if main_since %}<small class="since">on since {{ main_since }}</small>{% endif %}</span>
+      </label>
+      <div class="arrows" aria-hidden="true"></div>
+    </div>
     {% for c in companions %}
     <div class="row comp">
       <label class="check grow">
         <input type="checkbox" name="c{{ loop.index0 }}_on" value="1" {% if c.checked %}checked{% endif %}>
-        <span class="cname">{{ c.name }}</span>
+        <span class="cname">{{ c.name }}{% if c.since %}<small class="since">on since {{ c.since }}</small>{% endif %}</span>
       </label>
       <input type="hidden" name="c{{ loop.index0 }}_name" value="{{ c.name }}">
       <div class="arrows">
@@ -62,7 +70,7 @@
     </div>
     {% if c.gsel %}{{ guardian_select('c' ~ loop.index0 ~ '_guardian', c.name, c.gsel) }}{% endif %}
     {% endfor %}
-    <p class="hint">Untick anyone who isn't here today.</p>
+    <p class="hint"><strong>Sign in</strong> and <strong>Sign out</strong> apply to ticked people only, so you can sign someone in or out without yourself. Anyone already signed in keeps their original time.</p>
   </fieldset>
   {% endif %}
 
