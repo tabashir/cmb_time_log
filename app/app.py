@@ -385,12 +385,17 @@ def index():
                                                      st["guardians"].get(key), display)
         return {"options": opts, "default": default}
     since = {r["name_key"]: r["event_time"][11:16] for r in present}
-    companions = [dict(c, gsel=gsel(c["name"]), since=since.get(c["name"].lower())) for c in st["companions"]]
+    # Arrows = what each person started with. Anyone on the range gets their current count prefilled,
+    # so a range move keeps it unless they type a different number.
+    cur = {r["name_key"]: r["arrows"] for r in present if r["arrows"] is not None}
+    companions = [dict(c, gsel=gsel(c["name"]), since=since.get(c["name"].lower()),
+                       arrows=cur.get(c["name"].lower(), c["arrows"])) for c in st["companions"]]
+    main_arrows = cur.get(name.lower(), st["arrows"]) if name else st["arrows"]
     return render_template(
         "index.html",
         club=CLUB_NAME,
         name=name,
-        arrows="" if st["arrows"] is None else st["arrows"],
+        arrows="" if main_arrows is None else main_arrows,
         companions=companions,
         main_gsel=gsel(name) if name else None,
         main_since=since.get(name.lower()) if name else None,
@@ -456,8 +461,7 @@ def on_range():
                    "guardian": r["guardian"], "unsupervised": r["unsupervised"], "no_guardians": r["no_guardians"],
                    "host": r["guest_of"] if r["guest"] else None}
                   for r in present if r["range"] == rg]
-        groups.append({"label": RANGE_LABELS[rg], "people": people,
-                       "arrows": sum(p["arrows"] or 0 for p in people)})
+        groups.append({"label": RANGE_LABELS[rg], "people": people})
     return render_template("on_range.html", club=CLUB_NAME, groups=groups, total=len(present),
                            checked_at=now_local().strftime("%H:%M"))
 
@@ -552,6 +556,8 @@ def log():
             return key in present_map and present_map[key]["range"] == rng
         group = [(n, a) for n, a in ticked if not on_here(n.lower())]
         moving = {n.lower(): present_map[n.lower()] for n, _ in group if n.lower() in present_map}
+        # Moving with the arrows box left blank: keep the count they started with.
+        group = [(n, moving[n.lower()]["arrows"] if a is None and n.lower() in moving else a) for n, a in group]
         skipped = [f"{n} (on since {present_map[n.lower()]['event_time'][11:16]})"
                    for n, _ in ticked if on_here(n.lower())]
         guests, err = form_guests([n.lower() for n, _ in ticked])
@@ -866,7 +872,6 @@ def admin():
         junior_keys=set(juniors_map()),
         filters=filters,
         present=present,
-        present_arrows=sum(r["arrows"] or 0 for r in present),
         missing=missing,
         day=usage_days(day, day)[0],
         day_closures=list(reversed(closures_between(day.isoformat(), day.isoformat()))),

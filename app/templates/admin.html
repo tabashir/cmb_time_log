@@ -5,7 +5,7 @@
 <h1>{{ club }} — admin</h1>
 <nav class="admin"><a href="{{ url_for('admin') }}">Today &amp; entries</a><a href="{{ url_for('admin_usage') }}">Usage by day / month</a><a href="{{ url_for('admin_juniors') }}">Juniors &amp; guardians</a></nav>
 
-<h2>On the range now: {{ present | length }} {{ 'person' if present | length == 1 else 'people' }}, {{ present_arrows }} arrow{{ '' if present_arrows == 1 else 's' }}</h2>
+<h2>On the range now: {{ present | length }} {{ 'person' if present | length == 1 else 'people' }}</h2>
 {% if present %}
   <ul>
   {% for r in present %}<li><strong>{{ r.name }}</strong>{% if r.guest %} <span class="tag-closure">(guest of {{ r.guest_of }})</span>{% endif %} — {{ r.range }}, in since {{ r.event_time | hm }}, {{ '?' if r.arrows is none else r.arrows }} arrows{% if r.submitted_by and r.submitted_by | lower != r.name_key %} <span class="tag-closure">(signed in by {{ r.submitted_by }})</span>{% endif %}{% if r.junior %} · junior{% if r.guardian %}, with {{ r.guardian }}{% endif %}{% if r.unsupervised %} <span class="flag">⚠ {{ 'no guardians registered' if r.no_guardians else 'no guardian present' }}</span>{% endif %}{% endif %}</li>{% endfor %}

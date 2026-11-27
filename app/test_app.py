@@ -197,6 +197,30 @@ class Ranges(Base):
         self.assertGreater(html.index("Jez"), html.index("Indoor"))   # listed under indoor only
         self.assertEqual(html.count("Jez"), 1)
 
+    def arrows_in(self, name):
+        return [(r["range"], r["arrows"]) for r in self.rows() if r["name"] == name and r["action"] == "in"]
+
+    def test_prefill_shows_current_count_not_remembered(self):
+        self.c.post("/log", data={"name": "Jez", "arrows": "2", "op": "add"})   # phone now remembers 2
+        html = self.c.get("/").data.decode()
+        self.assertRegex(html, r'id="arrows" name="arrows" value="6"')        # on the range with 6
+
+    def test_move_with_untouched_prefill_keeps_count(self):
+        self.sign("Jez", "in", "21:00", rng="indoor", arrows="6")             # prefilled value sent back
+        self.assertEqual(self.arrows_in("Jez"), [("outdoor", 6), ("indoor", 6)])
+
+    def test_move_with_edited_count_uses_new_count(self):
+        self.sign("Jez", "in", "21:00", rng="indoor", arrows="9")
+        self.assertEqual(self.arrows_in("Jez"), [("outdoor", 6), ("indoor", 9)])
+
+    def test_move_with_blank_count_carries_over(self):
+        self.sign("Jez", "in", "21:00", rng="indoor", arrows="")
+        self.assertEqual(self.arrows_in("Jez"), [("outdoor", 6), ("indoor", 6)])
+
+    def test_new_sign_in_with_blank_count_still_rejected(self):
+        self.sign("Kim", "in", "21:00", arrows="")
+        self.assertEqual(self.arrows_in("Kim"), [])
+
     def test_guests_move_with_host(self):
         self.sign("Kim", "in", "20:15", rng="outdoor", guest0_name="Bob", guest0_arrows="3")
         self.sign("Kim", "in", "21:00", rng="indoor")
