@@ -519,18 +519,26 @@ def log():
     leaving_guests = [] if action == "in" else [
         r for r in present_now if is_guest_key(r["name_key"]) and r["name_key"] in ticked_guests]
 
-    # Each person is handled on their own: sign-in skips anyone already on the range (their original
-    # sign-in, range and arrows stay); sign-out only applies to people currently signed in.
-    guests, skipped, open_in = [], [], {}
+    # Each person is handled on their own. Sign-in: already on THIS range -> skipped (original sign-in,
+    # arrows kept); on the OTHER range -> moved (old session closed at the sign-in time, new one opened
+    # here, and their guests on the range move with them); not on -> signed in.
+    # Sign-out only applies to people currently signed in.
+    guests, skipped, open_in, moving, moving_guests = [], [], {}, {}, []
     if action == "in":
-        group = [(n, a) for n, a in ticked if n.lower() not in present_map]
+        def on_here(key):
+            return key in present_map and present_map[key]["range"] == rng
+        group = [(n, a) for n, a in ticked if not on_here(n.lower())]
+        moving = {n.lower(): present_map[n.lower()] for n, _ in group if n.lower() in present_map}
         skipped = [f"{n} (on since {present_map[n.lower()]['event_time'][11:16]})"
-                   for n, _ in ticked if n.lower() in present_map]
+                   for n, _ in ticked if on_here(n.lower())]
         guests, err = form_guests([n.lower() for n, _ in ticked])
         if err:
             return fail(err)
-        skipped += [f"guest {n}" for n, _ in guests if guest_key(n) in present_map]
-        guests = [(n, a) for n, a in guests if guest_key(n) not in present_map]
+        skipped += [f"guest {n}" for n, _ in guests if on_here(guest_key(n))]
+        guests = [(n, a) for n, a in guests if not on_here(guest_key(n))]
+        new_guest_keys = {guest_key(n) for n, _ in guests}
+        moving_guests = [r for r in present_now if is_guest_key(r["name_key"]) and r["range"] != rng
+                         and (r["guest_of"] or "").lower() in moving and r["name_key"] not in new_guest_keys]
         if not group and not guests:
             return fail(("Already signed in: " + ", ".join(skipped) + ". " if skipped else "Tick who is signing in. ")
                         + "Nothing was saved.")
@@ -582,6 +590,15 @@ def log():
     # Unticked guests stay on, still attributed to their host.
     conn = db()
     with conn:   # whole group in one transaction
+        # Moving range: close the old session at the sign-in time (never before it started).
+        movers = list(moving.values()) + moving_guests + [present_map[guest_key(n)] for n, _ in guests
+                                                          if guest_key(n) in present_map]
+        for p in movers:
+            insert_entry(conn, p["name"], p["name_key"], "out", max(event, datetime.fromisoformat(p["event_time"])),
+                         received, ip, submitted_by=name, range=p["range"], guest_of=p["guest_of"])
+        for p in moving_guests:
+            insert_entry(conn, p["name"], p["name_key"], "in", event, received, ip, arrows=p["arrows"],
+                         submitted_by=name, range=rng, guest_of=p["guest_of"])
         for n, a in group:
             c = checks.get(n.lower())
             insert_entry(conn, n, n.lower(), action, event, received, ip,
@@ -598,10 +615,17 @@ def log():
 
     when = f"{event:%H:%M}" if event.date() == received.date() else f"{event:%H:%M} on {event:%d %b %Y}"
     if action == "in":
-        who = ", ".join(f"{n} ({a} arrow{'' if a == 1 else 's'})" for n, a in group)
-        if guests:
-            who += ("; guests: " if who else "Guests: ") + ", ".join(f"{n} ({a} arrow{'' if a == 1 else 's'})" for n, a in guests)
-        flash(f"Signed in ({RANGE_LABELS[rng].lower()}): {who} at {when}", "ok")
+        moved = movers
+        new = [(n, a) for n, a in group if n.lower() not in moving]
+        new_guests = [(n, a) for n, a in guests if guest_key(n) not in present_map]
+        who = ", ".join(f"{n} ({a} arrow{'' if a == 1 else 's'})" for n, a in new)
+        if new_guests:
+            who += ("; guests: " if who else "Guests: ") + ", ".join(f"{n} ({a} arrow{'' if a == 1 else 's'})" for n, a in new_guests)
+        if who:
+            flash(f"Signed in ({RANGE_LABELS[rng].lower()}): {who} at {when}", "ok")
+        if moved:
+            flash(f"Moved to {RANGE_LABELS[rng].lower()} at {when}: " + ", ".join(
+                f"{p['name']} (was {p['range']} since {p['event_time'][11:16]})" for p in moved), "ok")
         if skipped:
             flash("Already signed in, left as they were: " + ", ".join(skipped), "warn")
     else:

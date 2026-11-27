@@ -43,10 +43,10 @@ class Base(unittest.TestCase):
         with appmod.app.app_context():
             return [dict(r) for r in appmod.db().execute(sql, args)]
 
-    def sign(self, name, action, t, rng="outdoor", arrows="6", c=None, **extra):
+    def sign(self, name, action, t, rng="outdoor", arrows="6", c=None, follow_redirects=False, **extra):
         data = {"name": name, "arrows": arrows, "action": action, "event_time": f"2026-11-22T{t}", "range": rng}
         data.update(extra)
-        return (c or self.c).post("/log", data=data)
+        return (c or self.c).post("/log", data=data, follow_redirects=follow_redirects)
 
     def close(self, name, c=None, **extra):
         return (c or self.c).post("/close", data={"name": name, "confirm": "1", **extra})
@@ -181,10 +181,39 @@ class Ranges(Base):
         self.close("Amy")
         self.assertEqual(self.outs(), ["Amy"])
 
-    def test_signing_in_again_on_other_range_is_skipped(self):
-        self.sign("Jez", "in", "21:00", rng="indoor")      # already on: range and time untouched
-        rows = [(r["action"], r["range"], r["event_time"][11:]) for r in self.rows() if r["name"] == "Jez"]
-        self.assertEqual(rows, [("in", "outdoor", "20:00")])
+    def jez(self):
+        return [(r["action"], r["range"], r["event_time"][11:]) for r in self.rows() if r["name"] == "Jez"]
+
+    def test_same_range_sign_in_is_skipped(self):
+        self.sign("Jez", "in", "21:00", rng="outdoor")
+        self.assertEqual(self.jez(), [("in", "outdoor", "20:00")])
+
+    def test_move_closes_old_session_and_opens_new(self):
+        r = self.sign("Jez", "in", "21:00", rng="indoor", follow_redirects=True)
+        self.assertEqual(self.jez(), [("in", "outdoor", "20:00"), ("out", "outdoor", "21:00"), ("in", "indoor", "21:00")])
+        self.assertIn("Moved to indoor at 21:00: Jez (was outdoor since 20:00)", r.data.decode())
+        html = self.c.get("/on-range").data.decode()
+        html = html[html.index("<h1>"):]
+        self.assertGreater(html.index("Jez"), html.index("Indoor"))   # listed under indoor only
+        self.assertEqual(html.count("Jez"), 1)
+
+    def test_guests_move_with_host(self):
+        self.sign("Kim", "in", "20:15", rng="outdoor", guest0_name="Bob", guest0_arrows="3")
+        self.sign("Kim", "in", "21:00", rng="indoor")
+        bob = [(r["action"], r["range"], r["event_time"][11:], r["arrows"], r["guest_of"]) for r in self.rows()
+               if r["name"] == "Bob"]
+        self.assertEqual(bob, [("in", "outdoor", "20:15", 3, "Kim"), ("out", "outdoor", "21:00", None, "Kim"),
+                               ("in", "indoor", "21:00", 3, "Kim")])
+
+    def test_close_after_move_only_touches_right_range(self):
+        self.sign("Jez", "in", "21:00", rng="indoor")      # Jez and Amy now both indoor
+        self.sign("Kim", "in", "21:10", rng="outdoor")
+        self.close("Kim", scope="outdoor")
+        closure_outs = sorted(r["name"] for r in self.rows() if r["closure_id"])
+        self.assertEqual(closure_outs, ["Kim"])
+        self.close("Jez", scope="indoor")
+        closure_outs = sorted((r["name"], r["range"]) for r in self.rows() if r["closure_id"])
+        self.assertEqual(closure_outs, [("Amy", "indoor"), ("Jez", "indoor"), ("Kim", "outdoor")])
 
     def test_usage_split_by_range(self):
         self.sign("Jez", "out", "21:00")
@@ -219,10 +248,10 @@ class Groups(Base):
 
     def test_already_signed_in_keeps_original_time_when_companion_added(self):
         self.sign("Jez", "in", "20:00", arrows="6")
-        r = self.group("in", "21:00", arrows="9", rng="indoor")
+        r = self.group("in", "21:00", arrows="9")
         self.assertEqual(r.status_code, 302)
         self.assertEqual(self.ins("Jez"), [("20:00", 6, "outdoor")])
-        self.assertEqual(self.ins("Sam"), [("21:00", 4, "indoor")])
+        self.assertEqual(self.ins("Sam"), [("21:00", 4, "outdoor")])
 
     def test_all_ticked_already_on_writes_nothing(self):
         self.group("in", "20:00")
