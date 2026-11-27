@@ -73,6 +73,7 @@
   .row .arrows { flex:0 0 76px; }
   .row .arrows input { text-align:center; }
 
+  fieldset { min-width:0; }   /* default min-content width lets long rows push the page wider than the phone */
   fieldset.comps { border:0; padding:0; margin:14px 0 0; }
   fieldset.comps legend { font-weight:600; padding:0; margin-bottom:2px; }
   .row.comp { margin-top:8px; align-items:center; }
@@ -128,7 +129,7 @@
   .forget { margin-top:16px; }
   .linkbtn { background:none; border:0; padding:0; min-height:44px; color:var(--muted); text-decoration:underline;
              font:inherit; font-size:.9rem; cursor:pointer; text-align:left; }
-  .footlinks { margin-top:28px; display:flex; flex-wrap:wrap; align-items:center; gap:0 4px; font-size:.85rem; color:var(--muted); }
+  .footlinks { margin-top:32px; padding-top:12px; border-top:1.5px solid var(--line); display:flex; flex-wrap:wrap; align-items:center; gap:0 4px; font-size:.85rem; color:var(--muted); }
   .footlinks a { display:inline-flex; align-items:center; min-height:44px; min-width:44px; padding:0 8px; color:var(--muted); }
   .footlinks a:first-child { padding-left:0; }
   .footlinks .hint { margin:0; flex-basis:100%; }

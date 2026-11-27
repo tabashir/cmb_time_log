@@ -74,7 +74,7 @@
       {% if gst.mine %}
       <label class="check grow">
         <input type="checkbox" name="guest_leave" value="{{ gst.name_key }}" checked>
-        <span class="cname">{{ gst.name }} <small>(guest of {{ gst.guest_of }}) · sign out with me</small></span>
+        <span class="cname">{{ gst.name }} <small>· sign out with me</small></span>
       </label>
       {% else %}
       <span class="grow cname">{{ gst.name }} <small>(guest of {{ gst.guest_of }}, {{ gst.range }})</small></span>
